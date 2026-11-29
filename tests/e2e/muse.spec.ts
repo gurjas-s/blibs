@@ -62,7 +62,7 @@ async function until(predicate: () => boolean, timeout = 15_000): Promise<void> 
 
 test('headless service syncs a side chat, posts one reply, and checks a saved send on restart', { timeout: 210_000 }, async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'blibs-muse-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   t.mock.method(console, 'log', () => {});
   t.mock.method(console, 'info', () => {});
   const poll = process.env.BLIBS_POLL_MS;
