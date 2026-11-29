@@ -2,12 +2,13 @@
 
 blibs connects Muse to Codex, Claude Code, and OpenCode on your computer.
 Chat on the Muse website or phone app. The blibs service reads Muse messages
-and posts harness replies in the same chat. It runs locally with a dedicated
-Chromium profile. Setup and settings use the CLI.
+and posts harness replies in the same chat. It runs Lightpanda locally
+on macOS and Linux. Setup and settings use the CLI.
 
 ## Set up blibs
 
-Use Node.js 24 and install and sign in to the harnesses you want to use.
+Use Node.js 24 and install Google Chrome or Microsoft Edge. Install and sign
+in to the harnesses you want to use.
 Put their commands on your PATH.
 
 From this checkout:
@@ -19,11 +20,14 @@ npm run setup
 ```
 
 Setup asks for a projects directory and the harnesses to enable. Each
-immediate subfolder of the directory is a project. Setup downloads Chromium
-if needed and opens a window for Muse sign-in. Complete sign-in in that
-window. blibs saves the session in its local browser profile and closes the
-window. On macOS, setup starts a login service. On Linux and Windows, run
-`npm start` or use your OS service manager to run the CLI.
+immediate subfolder of the directory is a project. Setup opens Chrome, or
+Edge if Chrome is unavailable. To choose Edge when both are installed, set
+`BLIBS_BROWSER_CHANNEL=msedge` when you run setup or sign in again. Complete
+Muse sign-in in the browser window. blibs saves the Muse session locally
+and closes the window. On macOS, setup starts a login service. On Linux,
+run `npm start` or use your OS service manager. The first run downloads a
+verified Lightpanda binary. On Windows, run blibs in WSL with a Linux
+Chrome or Edge installation for sign-in.
 
 To install the CLI from a local package, run `npm pack` and
 `npm install -g ./blibs-0.1.0.tgz`, then run `blibs setup`. From a checkout,
@@ -40,6 +44,7 @@ blibs harness model codex MODEL_ID
 blibs harness model codex default
 blibs status
 blibs logs
+blibs replies
 ```
 
 Changes apply on the next sync. Use `blibs login` when Muse needs a new sign-in.
@@ -52,10 +57,14 @@ variables set.
 On macOS, blibs uses `~/Library/Application Support/blibs`. On Linux it uses
 `$XDG_CONFIG_HOME/blibs` or `~/.config/blibs`. On Windows it uses
 `%APPDATA%\blibs`. Set `BLIBS_HOME` to use an isolated directory.
-`config.json` stores the preferences, `history/` stores relay and delivery
-state, and `muse-browser/` stores the Muse session. If you used the Electron
-app, close it before setup. blibs reads the saved project and harness
-settings and reuses saved sessions. Sign in once in the new Chromium profile.
+`config.json` stores preferences. `history/` stores relay and delivery
+state. The interactive profile lives in `muse-browser/` or
+`muse-browser-edge/`. Lightpanda reads the local `muse-session.json` file.
+
+If you used the Electron app, close it before setup. blibs reads the saved
+project and harness settings and reuses saved harness sessions. If you
+already use a browser-based version of blibs, run `blibs login` once after
+upgrading to initialize the Lightpanda session.
 
 ## Use blibs from Muse
 
@@ -73,10 +82,15 @@ blibs sets a baseline on first sync before it accepts new commands.
   the configured directory. If a project name is unclear, blibs returns a
   request ID. Muse can select it with `@codex /select <request-id> $alpha`.
 
-The service checks the main chat and side chats about once a minute. It
+The service checks the main chat and side chats about every ten seconds.
+A queued reply wakes delivery between syncs. Blibs checks the reply in a
+fresh Muse page and records the message ID once Muse shows it. It
 leaves the browser tab blank between syncs to free page memory. Keep the computer awake and online to receive requests. If blibs cannot
 confirm that Muse posted a reply after a send attempt, `blibs status`
-counts it as unconfirmed. Check the chat before asking for the task again.
+counts it as unconfirmed. Use `blibs replies` to find its ID. If the
+reply is absent from the chat, stop blibs, run `blibs retry-reply ID`, then
+start blibs. It checks the chat again and delivers the saved result without
+running the harness again.
 
 ## Verify a change
 
@@ -86,10 +100,10 @@ for the mock and live Muse workflows.
 | Command | Check |
 | --- | --- |
 | `npm run check` | Build, lint, unit and relay tests |
-| `npm run e2e:built` | Mock Muse sync and delivery in Chromium |
+| `npm run e2e:built` | Mock Muse sync and delivery. Set `BLIBS_TEST_LIGHTPANDA=1` to check the Lightpanda handoff. |
 | `npm run verify:clean-build` | Rebuild the CLI and service with the incremental cache |
 | `npm run test:specs` | Check the [relay model](tests/specs/README.md) with TLC |
 
-Install Chromium before the mock check with
+For development, install the Chromium test browser with
 `npm exec -- playwright-core install chromium`. On Linux, add
 `--with-deps` if the browser needs system packages.

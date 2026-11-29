@@ -13,12 +13,16 @@ export interface OutboxItem {
   sentAt?: number;
   error?: string;
   priorIds?: string[];
+  receiptId?: string;
+  deliveryChecks?: number;
+  nextCheckAt?: number;
+  retryAfterUnconfirmed?: boolean;
 }
 
 export function writeJson(file: string, value: unknown): void {
   const temp = `${file}.${randomUUID()}.tmp`;
   try {
-    fs.writeFileSync(temp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
+    fs.writeFileSync(temp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600, flush: true });
     fs.renameSync(temp, file);
   } finally {
     fs.rmSync(temp, { force: true });

@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 function launchctl(...args: string[]): boolean {
   return spawnSync('/bin/launchctl', args, { stdio: 'ignore' }).status === 0;
@@ -35,10 +36,7 @@ export class LaunchAgent {
     if (this.running()) return;
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const env: Record<string, string> = { BLIBS_HOME: home, PATH: process.env.PATH ?? '/usr/bin:/bin' };
-    for (const key of ['PLAYWRIGHT_BROWSERS_PATH', 'BLIBS_BROWSER_CHANNEL']) {
-      const value = process.env[key];
-      if (value) env[key] = value;
-    }
+    if (process.env.BLIBS_BROWSER_CHANNEL) env.BLIBS_BROWSER_CHANNEL = process.env.BLIBS_BROWSER_CHANNEL;
     const environment = Object.entries(env).map(([key, value]) => `<key>${key}</key>${plistString(value)}`).join('\n');
     const log = path.join(home, 'service.log');
     fs.mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -62,8 +60,15 @@ export class LaunchAgent {
     }
   }
 
-  stop(): void {
-    if (this.running() && !launchctl('bootout', this.target)) throw new Error('Could not stop the blibs login service.');
+  async stop(): Promise<void> {
+    if (this.running()) {
+      if (!launchctl('bootout', this.target)) throw new Error('Could not stop the blibs login service.');
+      const deadline = Date.now() + 10_000;
+      while (this.running()) {
+        if (Date.now() >= deadline) throw new Error('The blibs login service is still stopping.');
+        await delay(100);
+      }
+    }
     fs.rmSync(this.file, { force: true });
   }
 }

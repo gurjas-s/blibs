@@ -60,3 +60,68 @@ test('outbox can recover an uncertain attempt without transitioning it to queued
   store.replace({ ...sending, status: 'unconfirmed' });
   assert.equal(new Outbox(home).list()[0].status, 'unconfirmed');
 });
+
+test('the service selects an installed browser and reports missing browsers without installing one', async (t) => {
+  const { browserContext } = await import('../src/service/worker.ts');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'blibs-browser-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const previous = process.env.BLIBS_BROWSER_CHANNEL;
+  delete process.env.BLIBS_BROWSER_CHANNEL;
+  t.after(() => {
+    if (previous === undefined) delete process.env.BLIBS_BROWSER_CHANNEL;
+    else process.env.BLIBS_BROWSER_CHANNEL = previous;
+  });
+  const channels: string[] = [];
+  const missing = async (_profile: string, options?: { channel?: string }) => {
+    const channel = options?.channel ?? '';
+    channels.push(channel);
+    throw new Error(`Chromium distribution '${channel}' is not found`);
+  };
+  await assert.rejects(browserContext(home, true, missing), /Install Google Chrome or Microsoft Edge/);
+  assert.deepEqual(channels, ['chrome', 'msedge']);
+
+  channels.length = 0;
+  await assert.rejects(browserContext(home, true, async (_profile, options) => {
+    channels.push(options?.channel ?? '');
+    throw new Error('Profile is already open.');
+  }), /Could not open Chrome/);
+  assert.deepEqual(channels, ['chrome']);
+
+  process.env.BLIBS_BROWSER_CHANNEL = 'msedge';
+  channels.length = 0;
+  await assert.rejects(browserContext(home, false, missing), /Install Google Chrome or Microsoft Edge/);
+  assert.deepEqual(channels, ['msedge']);
+});
+
+test('only one worker can use a blibs profile at a time', async (t) => {
+  const { acquireProfile } = await import('../src/service/lightpanda.ts');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'blibs-profile-lock-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const release = acquireProfile(home);
+  try {
+    assert.throws(() => acquireProfile(home), /already in use/);
+  } finally { release(); }
+  acquireProfile(home)();
+});
+
+test('CLI lists reply status and retries a saved unconfirmed result without exposing its text', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'blibs-reply-cli-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, 'history');
+  fs.mkdirSync(dir);
+  const outbox = new Outbox(dir);
+  const item = outbox.enqueue('muse', 'Private output', 'https://muse.ai/thread/private');
+  const cli = fileURLToPath(new URL('../build/src/service/cli.js', import.meta.url));
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], {
+    encoding: 'utf8', env: { ...process.env, BLIBS_HOME: home },
+  });
+  assert.equal(run('retry-reply', item.id).status, 1);
+  outbox.replace({ ...item, attempts: 1, status: 'unconfirmed', priorIds: ['old:user'] });
+  const listing = run('replies');
+  assert.equal(listing.status, 0);
+  assert.equal(JSON.parse(listing.stdout)[0].id, item.id);
+  assert.doesNotMatch(listing.stdout, /Private output|muse.ai/);
+  assert.equal(run('retry-reply', item.id).status, 0);
+  assert.deepEqual(outbox.list()[0], { ...item, attempts: 1, status: 'queued',
+    priorIds: ['old:user'], retryAfterUnconfirmed: true });
+});

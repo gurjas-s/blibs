@@ -4,6 +4,8 @@ export const MUSE_ORIGIN = 'https://muse.ai';
 const CHAT_LOG = '[role="log"][data-hatch-chat-column]';
 const ROWS = '[data-message-item][data-message-id][data-message-role]';
 const SWITCHER = '[data-testid="hatch-chat-switcher-trigger"]';
+const CHAT_TOGGLE = `${SWITCHER}:visible, [data-testid="hatch-nav-chat"][aria-expanded="false"]:visible`;
+const CHAT_LOADING = '[data-testid="hatch-side-chats-panel-loading"], [data-testid="hatch-side-chats-list-skeleton"]';
 const CHAT_LIST = '[data-testid="hatch-side-chats-panel-content"]';
 const THREADS = '[data-testid="hatch-thread-row"]:has(button[aria-label="More thread actions"])';
 const EDITOR = '[data-hatch-chat-column] [contenteditable="true"]:visible, [data-hatch-chat-column] textarea[aria-label="Message"]:visible';
@@ -55,18 +57,28 @@ export class MuseBrowser {
     } catch { return false; }
   }
 
-  async read(): Promise<MuseMessage[]> {
+  async read(waitForHistory = false): Promise<MuseMessage[]> {
     const url = museThread(this.page.url());
     if (!url) return [];
     const log = this.page.locator(`${CHAT_LOG}:visible`).last();
-    const rows = await log.locator(ROWS).evaluateAll((nodes) => nodes.slice(-100).flatMap((row) => {
+    const messages = log.locator(ROWS);
+    if (waitForHistory) await messages.first().waitFor({ state: 'attached', timeout: 4_000 }).catch(() => {});
+    const rows = await messages.evaluateAll((nodes) => nodes.slice(-100).flatMap((row) => {
       const id = row.getAttribute('data-message-id');
       const role = row.getAttribute('data-message-role');
       if (!id || (role !== 'user' && role !== 'assistant')) return [];
       // Wait for a complete assistant turn before importing its stable ID.
       if (role === 'assistant' && (row.getAttribute('aria-busy') === 'true' || row.querySelector('[aria-busy="true"]'))) return [];
-      const body = role === 'assistant' ? row.querySelector('[data-hatch-assistant-message-body]') : row.querySelector('[aria-busy] p');
-      const text = ((body ?? row) as HTMLElement).innerText.trim().replace(/\r\n/g, '\n');
+      const body = role === 'assistant' ? row.querySelector('[data-hatch-assistant-message-body]') : row.querySelector('[aria-busy]');
+      let text = ((body ?? row) as HTMLElement).innerText.trim().replace(/\r\n/g, '\n');
+      if (role === 'user') {
+        for (const excluded of body?.querySelectorAll<HTMLElement>('[data-copy-exclude]') ?? []) {
+          const label = excluded.innerText.trim();
+          if (label && text.startsWith(label) && /\s/.test(text.charAt(label.length))) {
+            text = text.slice(label.length).trimStart();
+          }
+        }
+      }
       return text ? [{ id, role, text }] : [];
     }));
     const ts = Date.now();
@@ -76,47 +88,78 @@ export class MuseBrowser {
     });
   }
 
-  /** Visit chats serially in one tab. Reload each thread for messages from other devices. */
-  async sweep(observe: (messages: MuseMessage[]) => void, signal: AbortSignal): Promise<boolean> {
-    if (!await this.navigate(MUSE_ORIGIN + '/')) return false;
-    observe(await this.read());
-    const visited = new Set<string>();
-    for (let index = 0; !signal.aborted; index++) {
-      const trigger = this.page.locator(SWITCHER).first();
-      if (!await trigger.isVisible()) break;
-      const list = this.page.locator(CHAT_LIST);
-      if (!await list.isVisible()) await trigger.click({ timeout: TIMEOUT });
-      await list.waitFor({ state: 'visible', timeout: TIMEOUT });
-      await list.locator('[data-testid="hatch-side-chats-panel-loading"]').waitFor({ state: 'hidden', timeout: TIMEOUT });
-      const thread = list.locator(THREADS).nth(index);
-      if (!await thread.count()) break;
-      const link = await thread.locator('a[href^="/thread/"]').first().getAttribute('href', { timeout: 250 }).catch(() => null);
-      if (link) {
-        const url = museThread(new URL(link, MUSE_ORIGIN).href);
-        if (!url || visited.has(url)) continue;
-        visited.add(url);
-        if (await this.navigate(url)) observe(await this.read());
-        continue;
-      }
-      const before = this.page.url();
-      const current = await thread.getAttribute('aria-current') === 'page';
-      await thread.click({ timeout: TIMEOUT });
-      if (!current) await this.page.waitForURL((url) => url.href !== before && url.pathname.startsWith('/thread/'), { timeout: TIMEOUT });
-      const url = museThread(this.page.url());
-      if (!url || visited.has(url)) continue;
-      visited.add(url);
-      if (await this.navigate(url)) observe(await this.read());
+  async sideChats(timeout = TIMEOUT): Promise<ReturnType<Page['locator']>> {
+    const list = this.page.locator(CHAT_LIST);
+    if (!await list.isVisible()) {
+      const trigger = this.page.locator(CHAT_TOGGLE).first();
+      if (!await trigger.isVisible()) return list;
+      await trigger.click({ timeout });
     }
-    return true;
+    await list.waitFor({ state: 'visible', timeout });
+    await list.locator(CHAT_LOADING).first().waitFor({ state: 'hidden', timeout });
+    return list;
   }
 
-  async prepareReply(thread: string, text: string): Promise<{ priorIds: string[]; send: () => Promise<void> }> {
+  /** Visit chats serially in one tab. Reload each thread for messages from other devices. */
+  async sweep(
+    observe: (messages: MuseMessage[]) => void,
+    signal: AbortSignal,
+    afterRead?: () => Promise<void>,
+  ): Promise<'ready' | 'side-chats-unavailable' | 'signed-out'> {
+    if (!await this.navigate(MUSE_ORIGIN + '/')) return 'signed-out';
+    observe(await this.read(true));
+    await afterRead?.();
+    const visited = new Set<string>();
+    let incomplete = false;
+    for (let index = 0; !signal.aborted; index++) {
+      const list = await this.sideChats(4_000).catch((error: unknown) => {
+        if (error instanceof Error && error.name === 'TimeoutError') return undefined;
+        throw error;
+      });
+      if (!list) return 'side-chats-unavailable';
+      if (!await list.isVisible()) break;
+      const row = list.locator(THREADS).nth(index);
+      if (!await row.count()) break;
+      try {
+        const url = await this.selectThread(row);
+        if (!url || visited.has(url)) continue;
+        visited.add(url);
+        if (!await this.navigate(url)) {
+          incomplete = true;
+          continue;
+        }
+        observe(await this.read(true));
+      } catch {
+        incomplete = true;
+        if (signal.aborted || !await this.navigate(MUSE_ORIGIN + '/').catch(() => false)) break;
+        continue;
+      }
+      await afterRead?.();
+    }
+    return incomplete ? 'side-chats-unavailable' : 'ready';
+  }
+
+  private async selectThread(row: ReturnType<Page['locator']>): Promise<string | undefined> {
+    const link = await row.locator('a[href^="/thread/"]').first().getAttribute('href', { timeout: 250 }).catch(() => null);
+    if (link) return museThread(new URL(link, MUSE_ORIGIN).href);
+    const before = this.page.url();
+    const current = await row.getAttribute('aria-current') === 'page';
+    await row.click({ timeout: TIMEOUT });
+    if (!current) {
+      await this.page.waitForURL((url) => url.href !== before && url.pathname.startsWith('/thread/'), { timeout: TIMEOUT });
+    }
+    return museThread(this.page.url());
+  }
+
+  async prepareReply(thread: string, text: string, knownIds: string[] = []): Promise<{ priorIds: string[]; send: () => Promise<void> }> {
     if (!await this.navigate(thread) || museThread(this.page.url()) !== thread) throw new Error('Muse reply thread is unavailable.');
     const editor = this.page.locator(EDITOR).last();
     await editor.waitFor({ timeout: TIMEOUT });
+    const visibleIds = (await this.read(true)).filter(({ role }) => role === 'user').map(({ sourceId }) => sourceId);
+    const visible = new Set(visibleIds);
+    const priorIds = [...knownIds.filter((id) => !visible.has(id)), ...visibleIds];
     await editor.fill(text, { timeout: TIMEOUT });
     const button = this.page.locator(SEND).last();
-    const priorIds = (await this.read()).filter(({ role }) => role === 'user').map(({ sourceId }) => sourceId);
     return {
       priorIds,
       send: async () => {
@@ -127,14 +170,21 @@ export class MuseBrowser {
     };
   }
 
-  async confirmReply(text: string, priorIds: string[]): Promise<boolean> {
+  async confirmReply(text: string, priorIds: string[], expectedId?: string): Promise<string | undefined> {
     const normalize = (value: string): string => value.trim().replace(/\s+/g, ' ');
     const expected = normalize(text);
+    const previous = new Set(priorIds);
+    const anchor = priorIds.at(-1);
     for (let attempt = 0; attempt < 10; attempt++) {
-      if ((await this.read()).some((item) =>
-        item.role === 'user' && !priorIds.includes(item.sourceId) && normalize(item.text) === expected)) return true;
+      const rows = await this.read();
+      const after = anchor ? rows.findIndex(({ sourceId }) => sourceId === anchor) : -1;
+      if (!anchor || after >= 0) {
+        const result = rows.slice(after + 1).find((item) =>
+          item.role === 'user' && !previous.has(item.sourceId)
+          && (!expectedId || item.sourceId === expectedId) && normalize(item.text) === expected);
+        if (result) return result.sourceId;
+      }
       await new Promise<void>((resolve) => setTimeout(resolve, 500));
     }
-    return false;
   }
 }

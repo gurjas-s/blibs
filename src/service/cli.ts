@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { HARNESS_KINDS } from '../../server/harness/registry.js';
+import { Outbox } from '../../server/outbox.js';
 import { parseModel } from '../../server/relay-state.js';
 import { homeDir, installedHarnesses, readSettings, saveSettings, setProjectsDir } from './config.js';
 import { LaunchAgent } from './launch-agent.js';
@@ -12,10 +13,10 @@ const help = `blibs connects Muse to local coding harnesses.
 
 blibs setup [--projects-dir PATH] [--harnesses ID,ID] [--no-login] [--no-start]
 blibs login
-blibs install-browser
 blibs run
 blibs start | stop                     Manage startup at login on macOS
-blibs status | logs
+blibs status | logs | replies
+blibs retry-reply ID                   Queue a checked, unconfirmed reply
 blibs config show
 blibs config set projects-dir PATH
 blibs harness enable | disable ID
@@ -34,7 +35,7 @@ function knownHarness(id: string | undefined): string {
 
 async function signIn(): Promise<void> {
   const restart = agent.running();
-  if (restart) agent.stop();
+  if (restart) await agent.stop();
   try {
     const { login } = await import('./worker.js');
     await login(home);
@@ -94,11 +95,6 @@ async function main([command, action, value, ...args]: string[]): Promise<void> 
     case 'setup':
       await setup(process.argv.slice(3));
       return;
-    case 'install-browser': {
-      const { installBrowser } = await import('./worker.js');
-      await installBrowser();
-      return;
-    }
     case 'login':
       await signIn();
       return;
@@ -117,7 +113,7 @@ async function main([command, action, value, ...args]: string[]): Promise<void> 
       return;
     case 'stop':
       if (process.platform !== 'darwin') throw new Error('Stop the foreground service with Ctrl+C or use your OS service manager.');
-      agent.stop();
+      await agent.stop();
       console.log('Stopped the blibs login service.');
       return;
     case 'status': {
@@ -135,6 +131,31 @@ async function main([command, action, value, ...args]: string[]): Promise<void> 
     case 'logs': {
       const file = path.join(home, 'service.log');
       console.log(fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trimEnd() : 'No service log. Foreground runs log to the terminal.');
+      return;
+    }
+    case 'replies': {
+      const outbox = new Outbox(path.join(home, 'history'));
+      const items = outbox.list().filter(({ provider }) => provider === 'muse');
+      const recent = new Set(items.slice(-20).map(({ id }) => id));
+      const visible = items.filter(({ id, status }) => recent.has(id) || status === 'queued'
+        || status === 'sending' || status === 'unconfirmed');
+      console.log(JSON.stringify(visible.map(({ id, status, attempts, ts, error }) => ({
+        id, status, attempts, queuedAt: new Date(ts).toISOString(), error,
+      })), null, 2));
+      return;
+    }
+    case 'retry-reply': {
+      if (!action || value) throw new Error('Use blibs retry-reply ID.');
+      const { acquireProfile } = await import('./lightpanda.js');
+      const release = acquireProfile(home);
+      try {
+        const outbox = new Outbox(path.join(home, 'history'));
+        const item = outbox.list().find(({ id, provider }) => id === action && provider === 'muse');
+        if (!item || item.status !== 'unconfirmed') throw new Error('Choose an unconfirmed reply from blibs replies.');
+        outbox.replace({ ...item, status: 'queued', retryAfterUnconfirmed: true,
+          deliveryChecks: undefined, nextCheckAt: undefined, error: undefined });
+        console.log('Queued the saved reply. Start blibs to check and deliver it.');
+      } finally { release(); }
       return;
     }
     case 'config': {

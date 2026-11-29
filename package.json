@@ -15,14 +15,15 @@
     "setup": "node build/src/service/cli.js setup",
     "test": "npm run build && npm run test:built",
     "test:built": "node --import tsx --test tests/*.test.ts",
-    "e2e:built": "node --import tsx --test tests/e2e/muse.spec.ts",
+    "e2e:built": "node --import tsx --test tests/e2e/*.spec.ts",
     "verify:clean-build": "node scripts/verify-clean-build.mjs",
     "lint": "eslint . --max-warnings=0",
     "test:specs": "cd tests/specs && java -XX:+UseParallelGC -jar .tlc/tla2tools.jar -metadir .tlc/states -config MentionRelay.cfg MentionRelay.tla && java -XX:+UseParallelGC -jar .tlc/tla2tools.jar -metadir .tlc/states -config MentionRelay.sessions.cfg MentionRelay.tla && java -XX:+UseParallelGC -jar .tlc/tla2tools.jar -metadir .tlc/states -config MentionRelay.models.cfg MentionRelay.tla",
     "prepack": "npm run build"
   },
   "dependencies": {
-    "playwright-core": "^1.65.1"
+    "playwright-core": "^1.65.1",
+    "web-streams-polyfill": "4.2.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

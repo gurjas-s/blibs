@@ -1,3 +1,4 @@
+import { isHarnessReplyText } from '../shared/harness.js';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -613,7 +614,7 @@ export class RelayService {
 
   /** The introduction answers a user turn or a leading assistant tag. */
   private isBlibsTrigger(message: HistoryMessage): boolean {
-    return isBlibsMention(message.text)
+    return !isHarnessReplyText(stripVendorLabel(message.text)) && isBlibsMention(message.text)
       && (startsWithMention(message.text, BLIBS_MENTION) || message.role === 'user' || isUserTurn(message.text));
   }
 
@@ -647,6 +648,7 @@ export class RelayService {
       this.log('skipped', message.id, { reason: 'queue-full' });
       const now = Date.now();
       this.state.lastRun = { state: 'skipped', messageId: message.id, startedAt: now, endedAt: now, error: 'relay queue is full; message dropped' };
+      this.tellFailure({ ...message, harness, body }, 'Blibs is busy. Send the task again after a current run finishes.');
       return false;
     }
     this.queue.push({
@@ -938,7 +940,7 @@ export class RelayService {
       });
       if (result.ok) {
         const reply = harnessMessage(result.reply, harnessKind(item.harness.id).name);
-        ok = reply ? this.tellProvider(item, reply) : false;
+        ok = reply ? this.tellProvider(item, reply, false) : false;
         if (!ok) error = 'outbox write failed';
       }
     } catch (e) {

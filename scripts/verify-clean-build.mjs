@@ -11,7 +11,7 @@ const result = spawnSync(process.execPath, [process.env.npm_execpath, 'run', 'bu
   stdio: 'inherit',
 });
 assert.equal(result.status, 0, 'The build must succeed after generated output is removed.');
-for (const file of ['build/src/service/cli.js', 'build/src/service/worker.js', 'build/src/service/muse.js',
+for (const file of ['build/src/service/cli.js', 'build/src/service/worker.js', 'build/src/service/muse.js', 'build/src/service/lightpanda.js', 'build/src/service/delivery.js',
   'build/server/history.js', 'build/server/outbox.js', 'build/server/harness/opencode.js']) {
   assert.ok(existsSync(new URL(`../${file}`, import.meta.url)), `The clean build did not regenerate ${file}.`);
 }
