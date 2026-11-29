@@ -14,7 +14,7 @@
 //
 // Run: npm install && npm run build && npm start
 import { app, WebContentsView, BrowserWindow, Menu, clipboard, ipcMain, nativeImage } from 'electron';
-import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
+import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from 'electron';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import http from 'node:http';
@@ -334,6 +334,24 @@ function closeVendorViews(): void {
   _views.clear();
 }
 
+const VENDOR_NAVIGATION_TIMEOUT_MS = 15_000;
+
+/** A stalled page must release the refresh or delivery lock. */
+async function loadVendorPage(contents: WebContents, url: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error('Vendor navigation timed out.'));
+        if (!contents.isDestroyed()) contents.stop();
+      }, VENDOR_NAVIGATION_TIMEOUT_MS);
+    });
+    await Promise.race([contents.loadURL(url), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Read fresh vendor messages in a disposable window. */
 async function refreshVendorView(providerId: string): Promise<void> {
   if (vendorSending || vendorRefreshing) return;
@@ -377,7 +395,7 @@ async function refreshVendorView(providerId: string): Promise<void> {
       cleanup = finish;
       ipcMain.on('blibs:scrape', onScrape);
     });
-    await view.loadURL(url);
+    await loadVendorPage(view.webContents, url);
     await scraped;
   } catch { /* the next pass retries */ }
   finally {
@@ -415,7 +433,7 @@ function askMuseRefresh(
 async function refreshMuseChats(view: BrowserWindow, vendor: Vendor): Promise<void> {
   view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   const read = async (url: string): Promise<void> => {
-    await view.loadURL(url);
+    await loadVendorPage(view.webContents, url);
     const result = await askMuseRefresh(view, 'blibs:collect-now', 'blibs:collect-result', {});
     if (result?.url !== url || !Array.isArray(result.items)) return;
     await relayScrape(result);
@@ -435,7 +453,7 @@ async function refreshMuseChats(view: BrowserWindow, vendor: Vendor): Promise<vo
 }
 
 /** Refresh the vendor pages that the relay reads. */
-async function refreshRelayView(): Promise<void> {
+export async function refreshRelayView(): Promise<void> {
   try {
     const status = await proxyGet<{ provider?: string }>('/api/relay');
     if (status.provider) await refreshVendorView(status.provider);
@@ -779,7 +797,7 @@ async function ensureThread(view: BrowserWindow | WebContentsView, provider: str
     return;
   }
   if (current.split('#')[0] === threadId.split('#')[0]) return;
-  await view.webContents.loadURL(threadId);
+  await loadVendorPage(view.webContents, threadId);
   await new Promise((resolve) => setTimeout(resolve, THREAD_SETTLE_MS));
 }
 
