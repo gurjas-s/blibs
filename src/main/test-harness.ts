@@ -6,10 +6,12 @@
 import Module from 'node:module';
 import { createRequire } from 'node:module';
 import assert from 'node:assert';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
+import { mock } from 'node:test';
 import type * as MainApi from './index.ts';
 
 process.env.BLIBS_NO_AUTOSTART = '1';
@@ -37,6 +39,36 @@ const sentToViews: SentMsg[] = [];
 const menuTemplates: unknown[][] = [];
 // Unique per run: the import store dedupes identical texts across runs.
 const MARKER = `harness scraped line ${Date.now().toString(36)}`;
+const MUSE_URL = 'https://muse.ai/';
+const ipcMain = new EventEmitter();
+
+class RefreshWindow {
+  static onLoad: (url: string) => Promise<void> = async () => {};
+  static destroyed = 0;
+  private url = '';
+  readonly webContents = {
+    mainFrame: {},
+    isDestroyed: () => false,
+    loadURL: async (url: string) => {
+      this.url = url;
+      await RefreshWindow.onLoad(url);
+    },
+    stop() {},
+    setWindowOpenHandler() {},
+    send: (channel: string, msg: SentMsg['msg']) => {
+      const collect = channel === 'blibs:collect-now';
+      ipcMain.emit(
+        collect ? 'blibs:collect-result' : 'blibs:muse:side-chat',
+        { sender: this.webContents, senderFrame: this.webContents.mainFrame },
+        collect ? { reqId: msg.reqId, url: this.url, items: [
+          { provider: 'muse', role: 'user', text: 'Refreshed after a stalled load', url: this.url, sourceId: 'refresh-recovered' },
+        ] } : { reqId: msg.reqId },
+      );
+    },
+  };
+  isDestroyed() { return false; }
+  destroy() { RefreshWindow.destroyed++; }
+}
 
 // Stub `electron` before the compiled main process module loads. The build
 // output is CommonJS, so patching CJS resolution intercepts its require().
@@ -52,7 +84,7 @@ const stub = {
     isPackaged: false,
     dock: { setIcon() {} },
   },
-  BrowserWindow: class { loadURL() {} on() {} },
+  BrowserWindow: RefreshWindow,
   BrowserView: class { setBounds() {} },
   Menu: {
     buildFromTemplate: (template: unknown[]) => {
@@ -61,7 +93,7 @@ const stub = {
     },
     setApplicationMenu() {},
   },
-  ipcMain: { on() {}, handle() {} },
+  ipcMain,
   nativeImage: { createFromPath: () => ({ isEmpty: () => false }) },
 };
 const mod = Module as unknown as { _load: (...args: unknown[]) => unknown };
@@ -76,7 +108,10 @@ const api = require('../../build/main/index.js') as typeof MainApi;
 
 function fakeView(): unknown {
   return {
+    isDestroyed: () => false,
     webContents: {
+      getURL: () => MUSE_URL,
+      isDestroyed: () => false,
       loadURL() {},
       send(channel: string, msg: SentMsg['msg']) {
         sentToViews.push({ channel, msg });
@@ -160,6 +195,76 @@ try {
   assert.strictEqual(serialized.length, 1, 'one parallel drain types the item once');
   assert.strictEqual(first.drained + second.drained, 1, 'one parallel drain owns the item');
   console.log('ok  - parallel outbox drains send once');
+
+  const enqueue = async (text: string, threadId?: string): Promise<string> => {
+    const response = await fetch(`${backend}/api/outbox`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'muse', text, threadId }),
+    });
+    assert.equal(response.status, 200);
+    return (await response.json() as { id: string }).id;
+  };
+  const blockedId = await enqueue('reply for an unresponsive thread', MUSE_URL + 'thread/slow');
+  await enqueue('reply for the ready thread');
+  const deliveryView = fakeView() as { webContents: {
+    loadURL: () => Promise<void>;
+    stop: () => void;
+  } };
+  const { promise: deliveryStarted, resolve: startDelivery } = Promise.withResolvers<void>();
+  deliveryView.webContents.loadURL = () => {
+    startDelivery();
+    return new Promise(() => {});
+  };
+  let stopped = false;
+  deliveryView.webContents.stop = () => { stopped = true; };
+  (api._views as Map<string, unknown>).set('muse', deliveryView);
+
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const drain = api.drainOutbox('harness');
+    await deliveryStarted;
+    mock.timers.tick(20_000);
+    assert.ok(stopped, 'timed-out delivery navigation was canceled');
+    assert.equal((await drain).drained, 1, 'the ready reply was delivered');
+  } finally {
+    mock.timers.reset();
+  }
+  const { items } = await (await fetch(`${backend}/api/outbox`)).json() as {
+    items: Array<{ id: string; status: string; error?: string }>;
+  };
+  const blocked = items.find(({ id }) => id === blockedId);
+  assert.equal(blocked?.status, 'failed');
+  assert.match(blocked?.error ?? '', /navigation timed out/i);
+  assert.ok(!sentToViews.some((entry) => entry.msg.text === 'reply for an unresponsive thread'));
+  await enqueue('reply on the next drain');
+  assert.equal((await api.drainOutbox('harness')).drained, 1);
+  assert.equal(sentToViews.filter((entry) => entry.msg.text === 'reply for the ready thread').length, 1);
+  console.log('ok  - stalled delivery navigation releases the outbox');
+
+  const { promise: refreshStarted, resolve: startRefresh } = Promise.withResolvers<void>();
+  RefreshWindow.onLoad = () => {
+    startRefresh();
+    return new Promise(() => {});
+  };
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const refresh = api.refreshRelayView();
+    await refreshStarted;
+    mock.timers.tick(20_000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(RefreshWindow.destroyed, 1, 'timed-out refresh window was destroyed');
+    await refresh;
+  } finally {
+    mock.timers.reset();
+  }
+  RefreshWindow.onLoad = async () => {};
+  await api.refreshRelayView();
+  assert.equal(RefreshWindow.destroyed, 2, 'the next refresh created and finished a new window');
+  const refreshed = await (await fetch(`${backend}/api/imports`)).json() as {
+    imports: Array<{ text: string }>;
+  };
+  assert.ok(refreshed.imports.some(({ text }) => text === 'Refreshed after a stalled load'));
+  console.log('ok  - stalled refresh navigation releases the background refresh');
 
   // 5. sweep relays scraped items into the import store
   (api._views as Map<string, unknown>).set('grok', fakeView());

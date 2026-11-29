@@ -91,6 +91,9 @@ Artifacts: the `/api/health`, `/api/import`, and `/api/imports` responses.
   `npm run e2e`.
 - `src/main/index.ts` owns the 60-second sweep and the 30-second outbox drain.
   No unit test covers the timer values.
+- `src/main/test-harness.ts` stalls a vendor navigation during refresh and
+  during delivery. The next refresh imports messages. Delivery marks the
+  blocked reply as failed and sends the following reply once.
 - `tests/e2e/smoke.spec.ts`, test
   `Muse side chat messages sync under the side chat URL`, checks message roles,
   thread assignment, and deduplication on reopen.
