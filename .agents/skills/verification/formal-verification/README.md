@@ -11,7 +11,8 @@ pending choices, task dispatch, session reuse, or restart. For example,
 a storage change can affect what the relay restores after a restart.
 The [spec guide](../../../../tests/specs/README.md) lists the assumptions,
 invariants, and TLC setup. The model ends when the relay queues a reply,
-fails, or stops. The model checks that only explicit session commands can
+fails, or stops. The browser worker imports the first sync before it starts
+the relay. The mock Muse test checks that this step sends no replies. The model checks that only explicit session commands can
 queue work. It also checks ownership, rejection of unavailable sessions,
 session notices, and persistence across restart. It checks that the relay
 saves a new session only after the harness reports its ID. Apply the same checks to each
