@@ -5,6 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
+import type { Browser, BrowserContext } from 'playwright-core';
 import { Outbox } from '../../server/outbox.ts';
 import { openLightpanda } from '../../src/service/lightpanda.ts';
 import { saveSettings } from '../../src/service/config.ts';
@@ -62,7 +63,7 @@ async function until(predicate: () => boolean, timeout = 15_000): Promise<void> 
 
 test('headless service syncs a side chat, posts one reply, and checks a saved send on restart', { timeout: 210_000 }, async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'blibs-muse-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   t.mock.method(console, 'log', () => {});
   t.mock.method(console, 'info', () => {});
   const poll = process.env.BLIBS_POLL_MS;
@@ -95,15 +96,24 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
   ];
   let submits = 0;
   let sideChatsLoading = false;
+  const browsers: Browser[] = [];
+  const closeBrowsers = async (): Promise<void> => {
+    await Promise.all(browsers.splice(0).map((browser) => browser.close()));
+  };
 
   const create = async () => {
     const session = path.join(home, 'muse-session.json');
     if (!fs.existsSync(session)) fs.writeFileSync(session, JSON.stringify({ cookies: [], origins: [] }));
-    const context = process.env.BLIBS_TEST_LIGHTPANDA === '1'
-      ? await openLightpanda(home, session)
-      : await chromium.launchPersistentContext(path.join(home, 'test-profile'), {
+    let context: BrowserContext;
+    if (process.env.BLIBS_TEST_LIGHTPANDA === '1') {
+      context = await openLightpanda(home, session);
+    } else {
+      const browser = await chromium.launch({
         channel: 'chromium', headless: true, chromiumSandbox: process.platform !== 'linux',
       });
+      browsers.push(browser);
+      context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+    }
     await context.route('**/*', async (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== 'https://muse.ai') return route.abort();
@@ -132,6 +142,7 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
 
     controller.abort();
     await running;
+    await closeBrowsers();
     const delivered = outbox.list()[0];
     outbox.replace({ ...delivered, status: 'sending', priorIds: ['side-user:user', 'new-request:user'] });
     controller = new AbortController();
@@ -156,6 +167,6 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
     assert.equal(submits, 4);
   } finally {
     controller.abort();
-    await running;
+    try { await running; } finally { await closeBrowsers(); }
   }
 });
