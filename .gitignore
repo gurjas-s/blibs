@@ -31,6 +31,12 @@ server/imports.json
 server/outbox.json
 *.sqlite*
 server/imports.pre-sqlite.json
+muse-session.json
+muse-session.json.*.tmp
+muse-browser/
+muse-browser-edge/
+lightpanda-1.*-macos*
+lightpanda-1.*-linux*
 .local-models/
 
 # Packaged app output

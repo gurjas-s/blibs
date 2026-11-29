@@ -1,49 +1,46 @@
-# End-to-end verification for blibs
+# Verify the Muse service
 
-Select a guide for the changed feature. Use the
-[verification skill](../SKILL.md) to decide which steps to run.
+Run `npm ci`, `npm run build`, and `npm exec -- playwright-core install chromium`
+with Node.js 24. Run `npm run e2e:built`. The
+[Muse smoke test](../../../../tests/e2e/muse.spec.ts) serves mock pages in a
+temporary profile. It uses the Muse layout with the side-chat list already
+open. The mock list uses a stream writer before it displays the chats. It checks that first sync imports existing messages without
+sending a reply. It then checks a new request, a reply in its source side chat,
+and a fresh-page receipt without a second send after restart. The delivery
+unit tests cover offline receipt checks, delayed confirmation, and failure
+of one conversation while another reply is delivered. A fake Codex command
+checks dispatch and the result in the same chat. On macOS or Linux, set
+`BLIBS_TEST_LIGHTPANDA=1` to run the worker test against Lightpanda. A second
+fixture checks the state handoff, composer actions, and session restore
+across a Lightpanda restart. The worker fixture also checks that the main
+chat receives its reply while the side-chat list stays on its loading screen.
 
-## Shared setup
+## Authenticated Muse check
 
-Install the dependencies and build the app with the
-[onboarding skill](../../onboarding/SKILL.md). Start a manual mock session
-with `npm run mock:desktop`.
+Install Chrome or Edge for the live check. Use a dedicated signed-in test
+account and an isolated directory. Use
+`BLIBS_HOME` on each CLI command. Run `npm run setup -- --no-start` and
+sign in. Use a temporary projects directory and leave harnesses disabled for
+a chat-only check.
 
-- The launcher prints the panel, backend, and DevTools URLs. Use those URLs
-  in the steps. Set `BLIBS_PANEL_URL` and `BLIBS_BACKEND_URL` in the shell
-  where you run the guide's commands.
-- Each session uses its own ports, profile, history, fake harness, and
-  temporary `alpha` and `beta` project folders.
-- The mock sign-in uses scripted steps. Hidden vendor views can load public
-  pages and stay signed out.
-- Quit blibs or press Ctrl+C in the launcher terminal to stop the session and
-  remove its temporary data.
-- For checks, evidence, and display requirements, see
-  [validate](../../validate/SKILL.md).
+1. Close the setup window and run `npm start`. Wait for `blibs status` to
+   report `ready`. In a checkout, run `node build/src/service/cli.js status`.
+2. Open Muse in another browser session or on a phone. Send `@blibs` with a
+   unique suffix in a test conversation.
+3. Check that the introduction appears once in that conversation. Check
+   that the outbox record has status `sent` and one attempt.
+4. Restart the service. Check that it returns to `ready` without signing
+   in again and leaves the reply count unchanged.
 
-After building, run `npm run e2e:built` for the smoke suite. To run one
-check, pass its name before the spec path:
+Use the [relay tests](../../../../tests/relay.test.ts) for named sessions and
+the project, model, and harness selection cases. Use an isolated project
+if you test with an actual harness. Do not capture real chats or credentials
+in screenshots, logs, or committed files.
 
-```sh
-node --import tsx --test --test-name-pattern='part of the test name' tests/e2e/smoke.spec.ts
-```
+## Measure service memory on macOS
 
-The spec saves screenshots in `tests/e2e/artifacts/`.
-
-## Feature map
-
-| User-facing feature | Document | Main automated check |
-| --- | --- | --- |
-| Onboarding and first run | [onboarding.md](onboarding.md) | `smoke.spec.ts`: `first run shows the connections matrix and does not reappear` |
-| Connections and assistant chat | [connections-chat.md](connections-chat.md) | `smoke.spec.ts`: `Connections applies the saved folder and harness setting to Muse requests`; `panel shows a selected chat and a readable message thread`; `connections.test.ts` |
-| blibs introduction and harness replies | [blibs-intro.md](blibs-intro.md) | `smoke.spec.ts`: `an @blibs mention shows the introduction and a harness reply says which harness sent it`; `relay.test.ts` |
-| Muse harness project and session selection | [project-selection.md](project-selection.md) | `relay.test.ts`; `live-muse.spec.ts` |
-| Vendor login and sessions | [vendor-login.md](vendor-login.md) | `smoke.spec.ts`: `vendor sign-in entry point shows mocked steps and returns home` |
-| Chat and sending | [chat-sending.md](chat-sending.md) | `smoke.spec.ts`: `panel shows a selected chat and a readable message thread`; `proxy.test.ts`: outbox; `search-desktop.cjs`: delayed echo |
-| Sync and status | [sync-status.md](sync-status.md) | `proxy.test.ts`: legacy imports; `test-harness.ts`: health and sweep |
-| Theme and app shell | [theme-app-shell.md](theme-app-shell.md) | `smoke.spec.ts`: theme control and layout |
-| Conversation search | [conversation-search.md](conversation-search.md) | `history.test.ts`; `search-desktop.cjs` |
-| Icon and branding | [icon-branding.md](icon-branding.md) | `build`; `verify-clean-build`; `smoke.spec.ts`: title |
-
-Use [write-verification-guide](../../write-verification-guide/SKILL.md) to
-update or add a guide.
+Leave all harnesses disabled. Run the service with the default sync interval
+and wait for `ready`. Use the service PID from `blibs status` and
+`ps -axo pid,ppid,comm` to identify the Node process and its Lightpanda child. Pass those PIDs to macOS `footprint --noCategories`.
+Sample across a sync interval. Report the range and machine, and exclude
+the browser that sends the test message.

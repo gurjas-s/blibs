@@ -1,56 +1,46 @@
 {
   "name": "blibs",
-  "private": true,
   "version": "0.1.0",
-  "description": "blibs desktop app: connect personal AI assistants to local coding harnesses, with persistent vendor sessions built in",
+  "private": true,
+  "description": "Muse bridge for local coding harnesses",
   "type": "module",
-  "main": "build/main/index.js",
   "engines": {
     "node": ">=24 <25"
   },
   "scripts": {
-    "build": "tsc -b --force && node scripts/emit-cjs-markers.mjs && vite build",
+    "build": "tsc -b --force",
     "check": "npm run build && npm run lint && npm run test:built",
     "clean": "node scripts/clean.mjs",
-    "e2e": "npm run build && npm run e2e:built",
-    "e2e:built": "node --import tsx --test tests/e2e/smoke.spec.ts",
-    "mock:desktop": "node --import tsx tests/e2e/mock-desktop.ts",
-    "e2e:live": "npm run build && node --import tsx --test tests/e2e/live-muse.spec.ts",
-    "postinstall": "node scripts/check-electron.mjs",
-    "prestart": "node scripts/check-electron.mjs",
-    "start": "electron .",
-    "smoke": "electron . --blibs-smoke",
+    "start": "node build/src/service/cli.js run",
+    "setup": "node build/src/service/cli.js setup",
     "test": "npm run build && npm run test:built",
-    "test:built": "node --import tsx --test tests/*.test.ts && tsx src/main/test-harness.ts",
+    "test:built": "node --import tsx --test tests/*.test.ts",
+    "e2e:built": "node --import tsx --test tests/e2e/*.spec.ts",
     "verify:clean-build": "node scripts/verify-clean-build.mjs",
     "lint": "eslint . --max-warnings=0",
-    "test:desktop": "node scripts/test-search-desktop.mjs",
-    "icons": "node assets/build-icons.mjs",
-    "test:specs": "cd tests/specs && java -XX:+UseParallelGC -jar .tlc/tla2tools.jar -metadir .tlc/states -config MentionRelay.cfg MentionRelay.tla && java -XX:+UseParallelGC -jar .tlc/tla2tools.jar -metadir .tlc/states -config MentionRelay.sessions.cfg MentionRelay.tla && java -XX:+UseParallelGC -jar .tlc/tla2tools.jar -metadir .tlc/states -config MentionRelay.models.cfg MentionRelay.tla"
+    "test:specs": "cd tests/specs && java -XX:+UseParallelGC -jar .tlc/tla2tools.jar -metadir .tlc/states -config MentionRelay.cfg MentionRelay.tla && java -XX:+UseParallelGC -jar .tlc/tla2tools.jar -metadir .tlc/states -config MentionRelay.sessions.cfg MentionRelay.tla && java -XX:+UseParallelGC -jar .tlc/tla2tools.jar -metadir .tlc/states -config MentionRelay.models.cfg MentionRelay.tla",
+    "prepack": "npm run build"
   },
   "dependencies": {
-    "react": "^19.2.8",
-    "react-dom": "^19.2.8"
+    "playwright-core": "^1.65.1",
+    "web-streams-polyfill": "4.2.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.13.3",
-    "@types/react": "^19.2.18",
-    "@types/react-dom": "^19.2.7",
-    "@vitejs/plugin-react": "^6.1.1",
-    "electron": "^34.0.0",
     "eslint": "^10.15.0",
-    "eslint-plugin-react-hooks": "^7.1.1",
-    "eslint-plugin-react-refresh": "^0.5.8",
     "globals": "^17.14.0",
-    "playwright-core": "^1.65.1",
     "tsx": "^4.19.0",
     "typescript": "~6.0.2",
-    "typescript-eslint": "^8.73.0",
-    "vite": "^8.3.0"
+    "typescript-eslint": "^8.73.0"
   },
-  "allowScripts": {
-    "electron@34.5.8": true,
-    "esbuild@0.28.2": true
-  }
+  "bin": {
+    "blibs": "build/src/service/cli.js"
+  },
+  "files": [
+    "build/src/service/*.js",
+    "build/server/harness/*.js",
+    "build/server/{history,outbox,relay,relay-state,relay-defaults}.js",
+    "build/shared/*.js"
+  ]
 }
