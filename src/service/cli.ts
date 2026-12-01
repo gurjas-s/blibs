@@ -8,6 +8,7 @@ import { Outbox } from '../../server/outbox.js';
 import { parseModel } from '../../server/relay-state.js';
 import { homeDir, installedHarnesses, readSettings, saveSettings, setProjectsDir } from './config.js';
 import { LaunchAgent } from './launch-agent.js';
+import { applyWorkerMemorySettings } from './memory-settings.js';
 
 const help = `blibs connects Muse to local coding harnesses.
 
@@ -99,6 +100,7 @@ async function main([command, action, value, ...args]: string[]): Promise<void> 
       await signIn();
       return;
     case 'run': {
+      applyWorkerMemorySettings();
       const controller = new AbortController();
       const stop = (): void => { controller.abort(); };
       process.once('SIGINT', stop);

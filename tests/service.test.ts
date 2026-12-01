@@ -104,6 +104,19 @@ test('only one worker can use a blibs profile at a time', async (t) => {
   acquireProfile(home)();
 });
 
+test('the worker and Lightpanda modules do not load playwright-core at startup', () => {
+  const worker = fileURLToPath(new URL('../build/src/service/worker.js', import.meta.url));
+  const check = spawnSync(process.execPath, [
+    '--input-type=module',
+    '-e',
+    `import(${JSON.stringify(worker)}).then(() => {
+      const loaded = Object.keys(process.getBuiltinModule('module')._cache).some((id) => id.includes('playwright-core'));
+      if (loaded) process.exit(1);
+    });`,
+  ], { encoding: 'utf8' });
+  assert.equal(check.status, 0, check.stderr);
+});
+
 test('CLI lists reply status and retries a saved unconfirmed result without exposing its text', (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'blibs-reply-cli-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -124,4 +137,34 @@ test('CLI lists reply status and retries a saved unconfirmed result without expo
   assert.equal(run('retry-reply', item.id).status, 0);
   assert.deepEqual(outbox.list()[0], { ...item, attempts: 1, status: 'queued',
     priorIds: ['old:user'], retryAfterUnconfirmed: true });
+});
+
+test('macOS CLI applies compact Node settings in the same process before starting the worker', {
+  skip: process.platform !== 'darwin' || !process.execve,
+}, (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'blibs-memory-cli-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const trace = path.join(home, 'trace.jsonl');
+  const preload = path.join(home, 'trace.mjs');
+  fs.writeFileSync(preload, `
+    import fs from 'node:fs';
+    const { compactAllocator, compactNodeArgument } = await import(
+      ${JSON.stringify(new URL('../build/src/service/memory-settings.js', import.meta.url).href)}
+    );
+    fs.appendFileSync(${JSON.stringify(trace)}, JSON.stringify({
+      pid: process.pid,
+      compact: process.execArgv.includes(compactNodeArgument)
+        && Object.entries(compactAllocator).every(([key, value]) => process.env[key] === value),
+    }) + '\\n');
+  `);
+  const cli = fileURLToPath(new URL('../build/src/service/cli.js', import.meta.url));
+  const result = spawnSync(process.execPath, ['--import', preload, cli, 'run'], {
+    env: { ...process.env, BLIBS_HOME: home }, encoding: 'utf8', timeout: 5_000,
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /initialize the Lightpanda session/);
+  const [original, compact, ...extra] = fs.readFileSync(trace, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(original.compact, false);
+  assert.deepEqual(compact, { pid: original.pid, compact: true });
+  assert.deepEqual(extra, []);
 });

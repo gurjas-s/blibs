@@ -19,15 +19,18 @@
     "verify:clean-build": "node scripts/verify-clean-build.mjs",
     "lint": "eslint . --max-warnings=0",
     "test:specs": "cd tests/specs && java -XX:+UseParallelGC -jar .tlc/tla2tools.jar -metadir .tlc/states -config MentionRelay.cfg MentionRelay.tla && java -XX:+UseParallelGC -jar .tlc/tla2tools.jar -metadir .tlc/states -config MentionRelay.sessions.cfg MentionRelay.tla && java -XX:+UseParallelGC -jar .tlc/tla2tools.jar -metadir .tlc/states -config MentionRelay.models.cfg MentionRelay.tla",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "perf:muse": "node tests/performance/muse-memory.mjs"
   },
   "dependencies": {
     "playwright-core": "^1.65.1",
-    "web-streams-polyfill": "4.2.0"
+    "web-streams-polyfill": "4.2.0",
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.13.3",
+    "@types/ws": "8.18.2",
     "eslint": "^10.15.0",
     "globals": "^17.14.0",
     "tsx": "^4.19.0",

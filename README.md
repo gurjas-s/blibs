@@ -84,8 +84,9 @@ blibs sets a baseline on first sync before it accepts new commands.
 
 The service checks the main chat and side chats about every ten seconds.
 A queued reply wakes delivery between syncs. Blibs checks the reply in a
-fresh Muse page and records the message ID once Muse shows it. It
-leaves the browser tab blank between syncs to free page memory. Keep the computer awake and online to receive requests. If blibs cannot
+fresh Muse page and records the message ID once Muse shows it. The service saves the Muse session and closes
+Lightpanda while it waits. It opens Lightpanda for the next sync or pending
+reply. Keep the computer awake and online to receive requests. If blibs cannot
 confirm that Muse posted a reply after a send attempt, `blibs status`
 counts it as unconfirmed. Use `blibs replies` to find its ID. If the
 reply is absent from the chat, stop blibs, run `blibs retry-reply ID`, then
@@ -101,6 +102,7 @@ for the mock and live Muse workflows.
 | --- | --- |
 | `npm run check` | Build, lint, unit and relay tests |
 | `npm run e2e:built` | Mock Muse sync and delivery. Set `BLIBS_TEST_LIGHTPANDA=1` to check the Lightpanda handoff. |
+| `npm run perf:muse -- --help` | Opt-in live harness and reply memory benchmark on macOS. |
 | `npm run verify:clean-build` | Rebuild the CLI and service with the incremental cache |
 | `npm run test:specs` | Check the [relay model](tests/specs/README.md) with TLC |
 
