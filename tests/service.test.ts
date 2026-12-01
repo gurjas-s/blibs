@@ -105,7 +105,7 @@ test('only one worker can use a blibs profile at a time', async (t) => {
 });
 
 test('the worker and Lightpanda modules do not load playwright-core at startup', () => {
-  const worker = fileURLToPath(new URL('../build/src/service/worker.js', import.meta.url));
+  const worker = new URL('../build/src/service/worker.js', import.meta.url).href;
   const check = spawnSync(process.execPath, [
     '--input-type=module',
     '-e',
