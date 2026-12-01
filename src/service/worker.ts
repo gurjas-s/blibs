@@ -1,8 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium } from 'playwright-core';
-import type { BrowserContext } from 'playwright-core';
 import { HistoryStore } from '../../server/history.js';
 import { HARNESS_KINDS, harnessKind } from '../../server/harness/registry.js';
 import { USER_ECHO_LABEL } from '../../server/harness/mention.js';
@@ -10,25 +8,37 @@ import { Outbox, writeJson } from '../../server/outbox.js';
 import { buildRelayConfig, RelayService } from '../../server/relay.js';
 import { readSettings, saveSettings } from './config.js';
 import { acquireProfile, openLightpanda } from './lightpanda.js';
+import type { MuseContext } from './lightpanda.js';
 import { MUSE_ORIGIN, MuseBrowser } from './muse.js';
 import { ReplyDelivery } from './delivery.js';
 
 const DEFAULT_INTERVAL = 10_000;
 
+interface LaunchOptions {
+  channel: string;
+  headless: boolean;
+  chromiumSandbox: boolean;
+  viewport: { width: number; height: number };
+}
+
 export async function browserContext(
   home: string,
   headless: boolean,
-  launch = chromium.launchPersistentContext.bind(chromium),
-): Promise<BrowserContext> {
+  launch?: (userDataDir: string, options: LaunchOptions) => Promise<MuseContext>,
+): Promise<MuseContext> {
   const preferred = process.env.BLIBS_BROWSER_CHANNEL;
   if (preferred && preferred !== 'chrome' && preferred !== 'msedge') {
     throw new Error('Set BLIBS_BROWSER_CHANNEL to chrome or msedge.');
   }
+  const open = launch ?? (async (userDataDir: string, options: LaunchOptions): Promise<MuseContext> => {
+    const { chromium } = await import('playwright-core');
+    return chromium.launchPersistentContext(userDataDir, options);
+  });
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   for (const channel of preferred ? [preferred] : ['chrome', 'msedge']) {
     const profile = channel === 'msedge' ? 'muse-browser-edge' : 'muse-browser';
     try {
-      return await launch(path.join(home, profile), {
+      return await open(path.join(home, profile), {
         channel,
         headless,
         chromiumSandbox: true,
@@ -43,7 +53,7 @@ export async function browserContext(
   throw new Error('Install Google Chrome or Microsoft Edge to use blibs. If BLIBS_BROWSER_CHANNEL is set, install that browser or unset the variable.');
 }
 
-async function saveSession(home: string, context: BrowserContext): Promise<void> {
+async function saveSession(home: string, context: MuseContext): Promise<void> {
   const state = await context.storageState();
   writeJson(path.join(home, 'muse-session.json'), {
     cookies: state.cookies.filter(({ domain }) => domain.replace(/^\./, '') === new URL(MUSE_ORIGIN).hostname),
@@ -53,7 +63,7 @@ async function saveSession(home: string, context: BrowserContext): Promise<void>
 
 export async function login(home: string): Promise<void> {
   const release = acquireProfile(home);
-  let context: BrowserContext | undefined;
+  let context: MuseContext | undefined;
   try {
     context = await browserContext(home, false);
     const page = context.pages()[0] ?? await context.newPage();
@@ -67,47 +77,114 @@ export async function login(home: string): Promise<void> {
   }
 }
 
-async function backgroundBrowser(home: string): Promise<BrowserContext> {
+async function backgroundBrowser(home: string, compact: boolean): Promise<MuseContext> {
   const session = path.join(home, 'muse-session.json');
   if (!fs.existsSync(session)) throw new Error('Run blibs login once to initialize the Lightpanda session.');
-  return openLightpanda(home, session);
+  return openLightpanda(home, session, compact);
 }
 
 export async function runService(
   home: string,
   controller: AbortController,
-  openBrowser: (home: string) => Promise<BrowserContext> = backgroundBrowser,
+  openBrowser: (home: string, compact: boolean) => Promise<MuseContext> = backgroundBrowser,
+  compact = process.platform === 'darwin',
 ): Promise<void> {
   const release = acquireProfile(home);
   try {
-    await syncMuse(home, controller, await openBrowser(home));
+    if (!compact) {
+      await syncMuse(home, controller, () => openBrowser(home, false));
+      return;
+    }
+    const attempt = new AbortController();
+    const abort = (): void => { attempt.abort(); };
+    if (controller.signal.aborted) return;
+    controller.signal.addEventListener('abort', abort, { once: true });
+    let browserFailed = false;
+    const onBrowserFailure = (): void => { browserFailed = true; };
+    try {
+      await syncMuse(home, attempt, async () => {
+        try {
+          return await openBrowser(home, true);
+        } catch (error) {
+          onBrowserFailure();
+          abort();
+          throw error;
+        }
+      }, onBrowserFailure);
+    } finally {
+      controller.signal.removeEventListener('abort', abort);
+    }
+    // Stop the old browser and close its stores before restarting with the same outbox.
+    if (browserFailed && !controller.signal.aborted) {
+      console.log('blibs: restarting without the compact browser settings');
+      await syncMuse(home, controller, () => openBrowser(home, false));
+    }
   } finally {
     release();
   }
 }
 
-async function syncMuse(home: string, controller: AbortController, context: BrowserContext): Promise<void> {
+async function syncMuse(
+  home: string, controller: AbortController, openBrowser: () => Promise<MuseContext>,
+  onBrowserFailure?: () => void,
+): Promise<void> {
   const { signal } = controller;
-  const handleClose = (): void => { controller.abort(); };
-  context.once('close', handleClose);
-  const closeBrowser = (): void => { void context.close().catch(() => {}); };
-  signal.addEventListener('abort', closeBrowser, { once: true });
+  let context: MuseContext | undefined;
+  let browser: MuseBrowser | undefined;
+  const handleClose = (): void => {
+    if (!signal.aborted) onBrowserFailure?.();
+    controller.abort();
+  };
+  const park = async (persist: boolean): Promise<void> => {
+    const active = context;
+    if (!active) return;
+    try {
+      if (persist && !signal.aborted) await saveSession(home, active);
+    } finally {
+      context = undefined;
+      browser = undefined;
+      active.removeListener('close', handleClose);
+      await active.close().catch(() => {});
+    }
+  };
+  const abortBrowser = (): void => {
+    void context?.close().catch(() => {});
+  };
+  signal.addEventListener('abort', abortBrowser, { once: true });
+  const activeBrowser = async (): Promise<MuseBrowser> => {
+    if (browser) return browser;
+    signal.throwIfAborted();
+    context = await openBrowser();
+    try {
+      signal.throwIfAborted();
+      context.once('close', handleClose);
+      browser = new MuseBrowser(context.pages()[0] ?? await context.newPage());
+      return browser;
+    } catch (error) {
+      await park(false);
+      throw error;
+    }
+  };
   const dataDir = path.join(home, 'history');
   const statusFile = path.join(home, 'status.json');
   let history: HistoryStore | undefined;
   let relay: RelayService | undefined;
   try {
     if (signal.aborted) return;
+    try {
+      await activeBrowser();
+    } catch (error) {
+      if (signal.aborted) return;
+      throw error;
+    }
     if (!fs.existsSync(path.join(home, 'config.json'))) saveSettings(home, readSettings(home));
     history = new HistoryStore(dataDir);
     const store = history;
     const outbox = new Outbox(dataDir);
-    const page = context.pages()[0] ?? await context.newPage();
-    const browser = new MuseBrowser(page);
     const userIds = store.db.prepare(`SELECT sourceId FROM messages
       WHERE provider='muse' AND threadId=? AND role='user'
       ORDER BY ts DESC LIMIT 500`);
-    const delivery = new ReplyDelivery(outbox, browser, (thread) =>
+    const delivery = new ReplyDelivery(outbox, activeBrowser, (thread) =>
       userIds.all(thread).map((row) => String(row.sourceId)));
 
     const startRelay = (): RelayService => {
@@ -140,18 +217,23 @@ async function syncMuse(home: string, controller: AbortController, context: Brow
         const queuedReplies = replies.filter(({ status }) => status === 'queued' || status === 'sending').length;
         const unconfirmedReplies = replies.filter(({ status }) => status === 'unconfirmed').length;
         const failedReplies = replies.filter(({ status }) => status === 'failed').length;
-        writeJson(statusFile, { pid: process.pid, state, queuedReplies, unconfirmedReplies, failedReplies, checkedAt: new Date().toISOString() });
+        writeJson(statusFile, {
+          pid: process.pid, state, queuedReplies, unconfirmedReplies, failedReplies,
+          browserMode: onBrowserFailure ? 'compact' : 'regular',
+          checkedAt: new Date().toISOString(),
+        });
       };
       try {
         if (Date.now() < nextSweep) {
           if (lastReady) await deliver();
-          if (!signal.aborted) await browser.park().catch(() => {});
+          await park(lastReady);
           await delivery.wait(signal, Math.max(0, nextSweep - Date.now()));
           continue;
         }
         // Import existing conversations on first use without dispatching old requests.
         let result: Awaited<ReturnType<MuseBrowser['sweep']>> = 'signed-out';
         const seeding = !relay;
+        const browser = await activeBrowser();
         if (seeding) {
           result = await browser.sweep((messages) => { store.import(messages); }, signal, deliver);
           if (signal.aborted) break;
@@ -160,41 +242,40 @@ async function syncMuse(home: string, controller: AbortController, context: Brow
         const service = relay;
         if (!service) {
           status('sign-in required or Muse unavailable');
-          await browser.park();
-          await waitForSweep(signal);
-          continue;
-        }
-        const settings = readSettings(home);
-        const nextKey = JSON.stringify(settings);
-        if (nextKey !== settingsKey) {
-          applied ??= service.status();
-          const choices = HARNESS_KINDS.map(({ id, name }) => ({ id, name, enabled: settings.harnesses.includes(id) }));
-          if (choices.some((choice) => applied?.harnesses.find(({ id }) => id === choice.id)?.enabled !== choice.enabled)) {
-            applied = service.updateHarnesses(choices);
+        } else {
+          const settings = readSettings(home);
+          const nextKey = JSON.stringify(settings);
+          if (nextKey !== settingsKey) {
+            applied ??= service.status();
+            const choices = HARNESS_KINDS.map(({ id, name }) => ({ id, name, enabled: settings.harnesses.includes(id) }));
+            if (choices.some((choice) => applied?.harnesses.find(({ id }) => id === choice.id)?.enabled !== choice.enabled)) {
+              applied = service.updateHarnesses(choices);
+            }
+            if (settings.projectsDir !== applied.discoveryRoot) applied = service.updateProjects(settings.projectsDir);
+            for (const { id, model } of applied.modelDefaults) {
+              const next = settings.models[id];
+              if (next !== model) applied = service.updateProjects(undefined, next ?? null, id);
+            }
+            settingsKey = nextKey;
           }
-          if (settings.projectsDir !== applied.discoveryRoot) applied = service.updateProjects(settings.projectsDir);
-          for (const { id, model } of applied.modelDefaults) {
-            const next = settings.models[id];
-            if (next !== model) applied = service.updateProjects(undefined, next ?? null, id);
+          if (!seeding) {
+            result = await browser.sweep((messages) => {
+              store.import(messages, false, (added) => service.observeBatch(added));
+            }, signal, deliver);
           }
-          settingsKey = nextKey;
+          if (signal.aborted) break;
+          lastReady = result !== 'signed-out';
+          await park(lastReady);
+          if (result === 'side-chats-unavailable') status('main chat ready; side chats still loading');
+          else status(lastReady ? 'ready' : 'sign-in required or Muse unavailable');
         }
-        if (!seeding) {
-          result = await browser.sweep((messages) => {
-            store.import(messages, false, (added) => service.observeBatch(added));
-          }, signal, deliver);
-        }
-        if (signal.aborted) break;
-        lastReady = result !== 'signed-out';
-        if (lastReady) await saveSession(home, context);
-        if (result === 'side-chats-unavailable') status('main chat ready; side chats still loading');
-        else status(lastReady ? 'ready' : 'sign-in required or Muse unavailable');
       } catch {
         if (!signal.aborted) status('sync failed; retrying');
       }
-      if (!signal.aborted) await browser.park().catch(() => {});
-      nextSweep = Date.now() + sweepInterval();
-      if (lastReady) await delivery.wait(signal, sweepInterval());
+      await park(false);
+      const interval = sweepInterval();
+      nextSweep = Date.now() + interval;
+      if (lastReady) await delivery.wait(signal, interval);
       else await waitForSweep(signal);
     }
   } finally {
@@ -202,9 +283,8 @@ async function syncMuse(home: string, controller: AbortController, context: Brow
     controller.abort();
     history?.db.close();
     fs.rmSync(statusFile, { force: true });
-    signal.removeEventListener('abort', closeBrowser);
-    context.removeListener('close', handleClose);
-    await context.close().catch(() => {});
+    signal.removeEventListener('abort', abortBrowser);
+    await park(false);
   }
 }
 

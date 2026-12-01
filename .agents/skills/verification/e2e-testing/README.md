@@ -6,13 +6,15 @@ with Node.js 24. Run `npm run e2e:built`. The
 temporary profile. It uses the Muse layout with the side-chat list already
 open. The mock list uses a stream writer before it displays the chats. It checks that first sync imports existing messages without
 sending a reply. It then checks a new request, a reply in its source side chat,
-and a fresh-page receipt without a second send after restart. The delivery
+and a fresh-page receipt without a second send after restart. The fixture
+checks that the worker closes the browser after a sweep and opens it again
+when a harness result becomes available before the next sweep. The delivery
 unit tests cover offline receipt checks, delayed confirmation, and failure
 of one conversation while another reply is delivered. A fake Codex command
 checks dispatch and the result in the same chat. On macOS or Linux, set
 `BLIBS_TEST_LIGHTPANDA=1` to run the worker test against Lightpanda. A second
-fixture checks the state handoff, composer actions, and session restore
-across a Lightpanda restart. The worker fixture also checks that the main
+fixture checks the state handoff, composer actions, and restore of updated
+local storage across a Lightpanda restart. The worker fixture also checks that the main
 chat receives its reply while the side-chat list stays on its loading screen.
 
 ## Authenticated Muse check
@@ -41,6 +43,69 @@ in screenshots, logs, or committed files.
 
 Leave all harnesses disabled. Run the service with the default sync interval
 and wait for `ready`. Use the service PID from `blibs status` and
-`ps -axo pid,ppid,comm` to identify the Node process and its Lightpanda child. Pass those PIDs to macOS `footprint --noCategories`.
-Sample across a sync interval. Report the range and machine, and exclude
-the browser that sends the test message.
+`ps -axo pid,ppid,comm` to find the Lightpanda child during a sync.
+Pass the worker PID and any active Lightpanda PID to macOS
+`footprint --noCategories`. Sample during and between syncs. Between syncs,
+only the worker should remain. Report the range and machine. Exclude the
+browser that sends the test message.
+
+## Measure a harness and live reply on macOS
+
+Build blibs with Node.js 24. Sign in to Muse with `blibs login`. Install
+and sign in to Codex, Claude Code, and OpenCode. Use a dedicated, saved Muse
+side chat with at least one user message. Copy its `https://muse.ai/thread/…`
+URL after you reopen the chat from the side-chat list.
+
+Set `BLIBS_PERF_THREAD` to that URL. Set `BLIBS_HOME` if the signed-in profile
+is in a separate directory. Check the target before sending:
+
+```sh
+npm run perf:muse -- --check
+```
+
+Run all three harnesses, or pass one or more harness IDs:
+
+```sh
+npm run perf:muse -- --send
+npm run perf:muse -- --send codex
+```
+
+This test runs each real adapter in a temporary project. It uses the saved
+model setting for each harness. Each successful run posts one synthetic
+reply to the test chat and checks for its receipt after a fresh page load.
+The messages remain in the chat. If a run reports an unconfirmed reply,
+check the chat before you run it again.
+
+Each output line gives the sample count, median total, and peak breakdown
+for three phases. The phases are the harness run, live reply delivery, and
+idle after Lightpanda exits. The peak groups all processes from the same
+sample. Values are in MiB. The output excludes other services, chat text,
+and login data. A failed run reports an error and keeps any measurements it
+collected. Compare runs on the same machine with the same models and test
+chat.
+
+### Measure sync without sending a reply
+
+Run `npm run perf:muse -- --sync` on macOS with a saved Muse session.
+The benchmark uses a temporary profile. It measures the initial main and
+side chat sync and then measures idle with the worker still running. The
+initial sync imports history without dispatching commands or sending replies.
+No test chat URL is required. Check that the result has `"ok":true` and
+compare `phases.sync.peak.total` across runs. The peak is the largest
+combined sample of Node and Lightpanda, in MiB. Add `--max-sync-mib 100`
+to make the command fail when the sampled peak reaches or exceeds 100 MiB.
+
+On macOS, the worker starts Lightpanda with compact settings. If that
+browser closes unexpectedly, the worker retries with the regular settings.
+The benchmark reports the completing mode in `browserMode`. A `regular`
+result can include memory from both attempts. The mock worker test forces this disconnect during recovery of a saved
+send and checks that the retry confirms the receipt without another post.
+
+Add `--stress 8` to repeat the live sync with eight fresh profiles copied
+from the same signed-in session. The command reports each run and exits
+with an error if a sync fails, uses regular settings, or reaches the
+specified memory limit. Run this check with:
+
+```sh
+npm run perf:muse -- --sync --stress 8 --max-sync-mib 100
+```

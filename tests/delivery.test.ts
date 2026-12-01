@@ -23,7 +23,7 @@ test('a stuck composer backs off while another conversation receives its reply',
   const first = outbox.enqueue('muse', 'First', A);
   const second = outbox.enqueue('muse', 'Second', B);
   const submissions: string[] = [];
-  const delivery = new ReplyDelivery(outbox, {
+  const delivery = new ReplyDelivery(outbox, async () => ({
     navigate: async () => true,
     prepareReply: async (thread, text, known) => {
       if (thread === A) throw new Error('No composer');
@@ -31,7 +31,7 @@ test('a stuck composer backs off while another conversation receives its reply',
       return { priorIds: known, send: async () => { submissions.push(text); } };
     },
     confirmReply: async () => 'confirmed:user',
-  }, () => ['old:user']);
+  }), () => ['old:user']);
   await delivery.drain(signal);
   assert.deepEqual(submissions, ['Second']);
   assert.equal(outbox.list().find(({ id }) => id === first.id)?.attempts, 0);
@@ -52,13 +52,13 @@ test('an ambiguous click and an unavailable page can recover without a duplicate
     }),
     confirmReply: async () => 'later:user',
   };
-  await new ReplyDelivery(outbox, browser, () => []).drain(signal);
+  await new ReplyDelivery(outbox, async () => browser, () => []).drain(signal);
   let [item] = outbox.list();
   assert.equal(item.status, 'sending');
   assert.equal(item.deliveryChecks, 0, 'Offline checks must not use the receipt check budget.');
   online = true;
   outbox.replace({ ...item, nextCheckAt: 0 });
-  await new ReplyDelivery(outbox, browser, () => []).drain(signal);
+  await new ReplyDelivery(outbox, async () => browser, () => []).drain(signal);
   [item] = outbox.list();
   assert.equal(item.status, 'sent');
   assert.equal(item.receiptId, 'later:user');
@@ -70,11 +70,11 @@ test('a missing receipt becomes visible and a checked retry can reuse a late rec
   outbox.enqueue('muse', 'Saved result', A);
   let actions = 0;
   let receipt: string | undefined = undefined;
-  const delivery = new ReplyDelivery(outbox, {
+  const delivery = new ReplyDelivery(outbox, async () => ({
     navigate: async () => true,
     prepareReply: async () => ({ priorIds: ['before:user'], send: async () => { actions++; } }),
     confirmReply: async () => receipt,
-  }, () => []);
+  }), () => []);
   for (let pass = 0; pass < 3; pass++) {
     await delivery.drain(signal);
     outbox.replace({ ...outbox.list()[0], nextCheckAt: 0 });

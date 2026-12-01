@@ -33,10 +33,18 @@ test('Lightpanda opens an exported session and restores it after restart', {
   try {
     const page = await context.newPage();
     await page.goto(origin);
-    assert.equal(await page.getByRole('log').innerText(), 'Signed in');
-    await page.getByLabel('Message').fill('Sent through Lightpanda');
-    await page.getByRole('button', { name: 'Send' }).click();
-    assert.equal(await page.getByRole('log').innerText(), 'Sent through Lightpanda');
+    assert.equal(await page.evaluate(() => document.querySelector<HTMLElement>('[role="log"]')?.innerText.trim()), 'Signed in');
+    assert.equal(await page.evaluate(() => localStorage.getItem('fixture')), 'persisted');
+    await page.evaluate(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.focus());
+    await page.keyboard.insertText('Sent through Lightpanda');
+    await page.evaluate(() => document.querySelector<HTMLButtonElement>('button')?.click());
+    assert.equal(await page.evaluate(() => document.querySelector<HTMLElement>('[role="log"]')?.innerText.trim()), 'Sent through Lightpanda');
+    await page.evaluate(() => {
+      localStorage.removeItem('fixture');
+      localStorage.setItem('renewed', 'new value');
+    });
+    await page.goto(origin + '/next');
+    assert.equal(await page.evaluate(() => localStorage.getItem('renewed')), 'new value');
     await context.storageState({ path: state });
   } finally { await context.close(); }
 
@@ -44,7 +52,8 @@ test('Lightpanda opens an exported session and restores it after restart', {
   try {
     const page = await context.newPage();
     await page.goto(origin);
-    assert.equal(await page.getByRole('log').innerText(), 'Signed in');
-    assert.equal(await page.evaluate(() => localStorage.getItem('fixture')), 'persisted');
+    assert.equal(await page.evaluate(() => document.querySelector<HTMLElement>('[role="log"]')?.innerText.trim()), 'Signed in');
+    assert.equal(await page.evaluate(() => localStorage.getItem('fixture')), null);
+    assert.equal(await page.evaluate(() => localStorage.getItem('renewed')), 'new value');
   } finally { await context.close(); }
 });
