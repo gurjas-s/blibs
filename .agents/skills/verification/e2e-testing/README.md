@@ -39,6 +39,13 @@ the project, model, and harness selection cases. Use an isolated project
 if you test with an actual harness. Do not capture real chats or credentials
 in screenshots, logs, or committed files.
 
+## Check model suggestions
+
+Run `npm run check`. The Codex relay test sends `--model astra-6.3` to a
+mock catalog. Check that the first choice is `gpt-6.3-astra`, followed by
+`gpt-6.2-astra` and `gpt-6-astra`. The request must leave the session list
+empty. The test then sends an exact model ID to start a session.
+
 ## Check computer selection
 
 The mock composer delays the Send button after input. Check that the worker

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { afterEach, test } from 'node:test';
 import { createProxyServer } from '../server/proxy.ts';
 import { HistoryStore } from '../server/history.ts';
-import { buildProjectChoices, formatProjectList } from '../server/harness/project-reply.ts';
+import { buildProjectChoices, formatModelChoices, formatProjectList } from '../server/harness/project-reply.ts';
 import { listProjects, matchProject, sessionKey, taskAfterProject } from '../server/harness/projects.ts';
 import { introMessage } from '../server/harness/intro.ts';
 
@@ -77,7 +77,9 @@ if (args[0] === 'app-server') {
     if (request.method === 'initialize') send({ id: request.id, result: {} });
     if (request.method === 'model/list') {
       send({ id: request.id, result: request.params.cursor
-        ? { data: [{ model: 'test-override' }], nextCursor: null }
+        ? { data: [
+          'test-override', 'gpt-6-sol', 'gpt-6-astra', 'gpt-6.3-sol', 'gpt-6.2-astra', 'gpt-6.3-astra',
+        ].map(model => ({ model })), nextCursor: null }
         : { data: [{ model: 'test-default' }], nextCursor: 'next' } });
     }
   }
@@ -675,6 +677,13 @@ test('model defaults persist by harness and an explicit model applies to one run
   assert.deepEqual(modelFlags(), ['provider/other', 'provider/third', 'provider/default', undefined]);
 });
 
+test('model suggestions use the provider for ties and edit distance for typos', () => {
+  const models = ['zeta/model-2.1', 'acme/model-2.1', 'acme/model-2.10', 'acme/other'];
+  const first = (query: string) => formatModelChoices(query, models).split('\n').find(line => line.startsWith('- '));
+  assert.equal(first('acme/2.1-MODEL#high'), '- acme/model-2.1');
+  assert.equal(first('acme/othr'), '- acme/other');
+});
+
 test('an unknown model returns closest project model IDs and allows a corrected retry', async () => {
   const server = await startRelay();
   writeFileSync(path.join(server.alpha, 'models.txt'), [
@@ -809,6 +818,10 @@ test('Muse routes Codex projects, models, and durable sessions independently of 
   await request('@codex /resume $alpha other Wrong harness', 'That session is unavailable');
   const rejected = await request('@codex /new $alpha first --model missing Set context', 'Closest available model IDs');
   assert.match(rejected, /- test-override/);
+  const reordered = await request('@codex /new $alpha first --model astra-6.3 Set context', 'Closest available model IDs');
+  assert.deepEqual(reordered.split('\n').filter(line => line.startsWith('- ')).slice(0, 3), [
+    '- gpt-6.3-astra', '- gpt-6.2-astra', '- gpt-6-astra',
+  ]);
   await request('@codex /sessions $alpha', 'No sessions for $alpha');
   await request('@codex /new $alpha first --model test-override Set context', `${header}
 
