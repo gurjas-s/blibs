@@ -93,6 +93,27 @@ reply is absent from the chat, stop blibs, run `blibs retry-reply ID`, then
 start blibs. It checks the chat again and delivers the saved result without
 running the harness again.
 
+### Use several computers with one Muse account
+
+Install the current version on each computer. Give each computer a unique
+name with `blibs config set device desk` or `blibs config set device laptop`.
+Use 1 to 32 letters, digits, underscores or hyphens. Start with a letter or
+digit. Names ignore case. Check each name with `blibs config show`.
+Computers with the same name can both run the same task.
+
+Send `@blibs` or ask Muse to send `@blibs /devices`. Each named computer
+replies with its name and enabled harnesses when it syncs. Muse can check
+projects with `/device desk @codex`, choose a computer, and send the task
+only there. For example, Muse can send
+`/device desk @codex /new $alpha first Run tests`. It must use the same
+computer to select a project or resume a session. Each computer keeps its
+own projects and sessions. A computer that was offline can reply later.
+
+Named computers ignore harness commands without a target. A plain `/clear` still
+clears pending choices on all computers. An unnamed computer ignores
+targeted commands and accepts the original syntax. Use
+`blibs config unset device` to restore that behavior.
+
 ## Verify a change
 
 Use the [verification guide](.agents/skills/verification/e2e-testing/README.md)

@@ -56,7 +56,22 @@ function preferredHarness(enabled: HarnessChoice[]): HarnessChoice | undefined {
  * text follows the same toggles that the panel shows. An empty report falls
  * back to the harnesses that this build can drive.
  */
-export function introMessage(choices: HarnessChoice[]): string {
+export function introMessage(choices: HarnessChoice[], device?: string): string {
+  if (device) {
+    const tags = choices.filter(({ enabled }) => enabled).map(({ id }) => harnessTag(id));
+    const command = `/device ${device} ${tags[0]}`;
+    return [
+      INTRO_HEADER,
+      `Device: ${device}. Enabled harnesses: ${tags.join(', ') || 'none'}.`,
+      ...(tags.length ? [
+        'Wait for other devices to reply. Choose one with the requested project and harness.',
+        `To list projects here, send ${command} by itself.`,
+        `To list sessions, send ${command} /sessions $alpha.`,
+        `To start work, send ${command} /new $alpha first <task>. Use /resume on the same device to continue.`,
+        'Send each command as a separate message. Send the task to only one device.',
+      ] : ['Choose another device or enable a harness here.']),
+    ].join('\n');
+  }
   const available = choices.length ? choices : defaultChoices();
   const enabled = available.filter((choice) => choice.enabled);
   const enabledLine = enabled.length

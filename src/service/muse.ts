@@ -285,6 +285,17 @@ export class MuseBrowser {
     }, { selector: EDITOR, target: thread });
     if (!focused) throw new Error('Muse composer is unavailable.');
     if (text) await this.page.keyboard.insertText(text);
+    // Muse can show an enabled Send button before it accepts the new draft.
+    // Wait before recording an attempt so a lost page is safe to retry.
+    await new Promise<void>((resolve) => setTimeout(resolve, 2_000));
+    await this.waitFor(() => this.page.evaluate(({ selector, send, target, draft }) => {
+      if (location.origin + location.pathname !== target) throw new Error('Muse reply thread changed.');
+      const editor = document.activeElement;
+      if (!editor?.matches(selector)) return false;
+      if (editor instanceof HTMLTextAreaElement && editor.value !== draft.replace(/\r\n?/g, '\n')) return false;
+      return !Array.from(document.querySelectorAll(send)).some((button) =>
+        button.getBoundingClientRect().width > 0 && button.matches(':disabled, [aria-disabled="true"]'));
+    }, { selector: EDITOR, send: SEND, target: thread, draft: text }));
     return {
       priorIds,
       send: async () => {

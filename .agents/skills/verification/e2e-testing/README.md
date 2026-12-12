@@ -39,6 +39,24 @@ the project, model, and harness selection cases. Use an isolated project
 if you test with an actual harness. Do not capture real chats or credentials
 in screenshots, logs, or committed files.
 
+## Check computer selection
+
+The mock composer delays the Send button after input. Check that the worker
+waits for it and submits once. The worker uses regular Lightpanda settings for sync and delivery.
+
+The mock worker test sets the device to `desk` during sync. It checks that
+only the assistant task for `desk` runs and that the introduction includes
+the device prefix. The [service tests](../../../../tests/service.test.ts)
+check name validation, user labels and unnamed installations.
+
+For a signed-in check, use the isolated setup above on two computers.
+Set the names with `blibs config set device desk` and
+`blibs config set device laptop`. Send `/device desk @blibs` in the test
+chat. Check that only the desk outbox has a new reply. Repeat for laptop.
+Send `@blibs /devices` and check for one reply per computer. Check each
+name and its enabled harnesses. Ask Muse to list projects on one computer.
+Check that only the selected computer replies.
+
 ## Measure service memory on macOS
 
 Leave all harnesses disabled. Run the service with the default sync interval
@@ -95,17 +113,13 @@ compare `phases.sync.peak.total` across runs. The peak is the largest
 combined sample of Node and Lightpanda, in MiB. Add `--max-sync-mib 100`
 to make the command fail when the sampled peak reaches or exceeds 100 MiB.
 
-On macOS, the worker starts Lightpanda with compact settings. If that
-browser closes unexpectedly, the worker retries with the regular settings.
-The benchmark reports the completing mode in `browserMode`. A `regular`
-result can include memory from both attempts. The mock worker test forces this disconnect during recovery of a saved
-send and checks that the retry confirms the receipt without another post.
+Check that `browserMode` is `regular`. The worker closes Lightpanda between
+syncs. The mock test also checks recovery after a browser disconnect and service restart.
 
-Add `--stress 8` to repeat the live sync with eight fresh profiles copied
-from the same signed-in session. The command reports each run and exits
-with an error if a sync fails, uses regular settings, or reaches the
-specified memory limit. Run this check with:
+Use `--stress 8` to repeat the live sync with eight fresh profiles copied
+from the same signed-in session. Add `--max-sync-mib` with a limit to check
+the peak of each run.
 
 ```sh
-npm run perf:muse -- --sync --stress 8 --max-sync-mib 100
+npm run perf:muse -- --sync --stress 8
 ```

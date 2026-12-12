@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline/promises';
 import { HARNESS_KINDS } from '../../server/harness/registry.js';
 import { Outbox } from '../../server/outbox.js';
 import { parseModel } from '../../server/relay-state.js';
+import { validDevice } from './device.js';
 import { homeDir, installedHarnesses, readSettings, saveSettings, setProjectsDir } from './config.js';
 import { LaunchAgent } from './launch-agent.js';
 import { applyWorkerMemorySettings } from './memory-settings.js';
@@ -20,6 +21,8 @@ blibs status | logs | replies
 blibs retry-reply ID                   Queue a checked, unconfirmed reply
 blibs config show
 blibs config set projects-dir PATH
+blibs config set device NAME
+blibs config unset device
 blibs harness enable | disable ID
 blibs harness model ID MODEL           Use "default" to clear the override
 
@@ -165,9 +168,17 @@ async function main([command, action, value, ...args]: string[]): Promise<void> 
         console.log(JSON.stringify(readSettings(home), null, 2));
         return;
       }
-      if (action !== 'set' || value !== 'projects-dir' || args.length !== 1) throw new Error('Use blibs config set projects-dir PATH.');
       const settings = readSettings(home);
-      settings.projectsDir = setProjectsDir(args[0]);
+      if (action === 'unset' && value === 'device' && !args.length) {
+        delete settings.device;
+      } else if (action === 'set' && value === 'device' && args.length === 1) {
+        if (!validDevice(args[0])) throw new Error('Use 1 to 32 letters, digits, underscores or hyphens. Start with a letter or digit.');
+        settings.device = args[0].toLowerCase();
+      } else if (action === 'set' && value === 'projects-dir' && args.length === 1) {
+        settings.projectsDir = setProjectsDir(args[0]);
+      } else {
+        throw new Error('Use blibs config set projects-dir PATH, config set device NAME or config unset device.');
+      }
       saveSettings(home, settings);
       return;
     }

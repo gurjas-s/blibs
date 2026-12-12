@@ -36,7 +36,7 @@ function chatHtml(rows: Message[], sideChat: boolean, sideChatsLoading: boolean)
   <div role="log" data-hatch-chat-column>${rendered}</div>
   <div data-hatch-chat-column>
     <form action="${sideChat ? '/thread/verification' : '/'}" method="post">
-      ${sideChat ? '<textarea aria-label="Message" name="text">Stale draft</textarea><button aria-label="Send">Send</button>' : `
+      ${sideChat ? '<textarea aria-label="Message" name="text" oninput="setTimeout(()=>this.nextElementSibling.disabled=false, 300)">Stale draft</textarea><button disabled aria-label="Send">Send</button>' : `
         <input type="hidden" name="text">
         <div contenteditable="true" oninput="this.previousElementSibling.value=this.innerText"
           onkeydown="if(event.key==='Enter'){event.preventDefault();this.nextElementSibling.click()}">Stale draft</div>
@@ -100,7 +100,7 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
   process.env.BLIBS_CODEX_COMMAND = JSON.stringify([process.execPath, fakeCodex, 'exec']);
   t.after(() => { if (codex === undefined) delete process.env.BLIBS_CODEX_COMMAND; else process.env.BLIBS_CODEX_COMMAND = codex; });
   const statusFile = path.join(home, 'status.json');
-  const status = (): { state: string; checkedAt: string } | undefined =>
+  const status = (): { state: string; checkedAt: string; browserMode: string } | undefined =>
     fs.existsSync(statusFile) ? JSON.parse(fs.readFileSync(statusFile, 'utf8')) : undefined;
   const ready = () => status()?.state === 'ready';
   const outbox = new Outbox(path.join(home, 'history'));
@@ -119,9 +119,7 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
   };
 
   let disconnectNext = false;
-  const modes: boolean[] = [];
-  const create = async (_home: string, compact: boolean) => {
-    modes.push(compact);
+  const create = async () => {
     if (failNextOpen) {
       failNextOpen = false;
       throw new Error('Test browser startup failure.');
@@ -130,7 +128,7 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
     if (!fs.existsSync(session)) fs.writeFileSync(session, JSON.stringify({ cookies: [], origins: [] }));
     let context: MuseContext;
     if (process.env.BLIBS_TEST_LIGHTPANDA === '1') {
-      context = await openLightpanda(home, session, compact);
+      context = await openLightpanda(home, session);
     } else {
       const browser = await chromium.launch({
         channel: 'chromium', headless: true, chromiumSandbox: process.platform !== 'linux',
@@ -166,9 +164,10 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
   };
 
   let controller = new AbortController();
-  let running = runService(home, controller, create, false);
+  let running = runService(home, controller, create);
   try {
     await until(ready, 190_000);
+    assert.equal(status()?.browserMode, 'regular');
     assert.equal(activeContexts, 0, 'A completed sweep must release its browser.');
     assert.equal(submits, 0, 'Initial chat history must not trigger replies.');
     failNextOpen = true;
@@ -183,39 +182,54 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
     controller.abort();
     await running;
     await closeBrowsers();
+    controller = new AbortController();
+    sideRows.push({ id: 'restart-discovery', role: 'user', text: '@blibs /devices' });
+    running = runService(home, controller, create);
+    await until(() => outbox.list()[1]?.status === 'sent' && activeContexts === 0, 30000);
+    controller.abort();
+    await running;
+    await closeBrowsers();
     const delivered = outbox.list()[0];
     outbox.replace({ ...delivered, status: 'sending', priorIds: ['side-user:user', 'new-request:user'] });
     controller = new AbortController();
     disconnectNext = true;
-    running = runService(home, controller, create, true);
+    await runService(home, controller, create);
+    assert.equal(controller.signal.aborted, true);
+    assert.equal(outbox.list()[0].status, 'sending');
+    controller = new AbortController();
+    running = runService(home, controller, create);
     await until(() => ready() && outbox.list()[0].status === 'sent');
-    assert.deepEqual(modes.slice(-2), [true, false], 'An unexpected disconnect must retry without the compact settings.');
-    assert.equal(submits, 1, 'Restart must confirm the existing reply without posting it again.');
+    assert.equal(submits, 2, 'Restart must confirm the existing reply without posting it again.');
 
     process.env.BLIBS_POLL_MS = '10000';
     const beforeTask = status()?.checkedAt;
-    saveSettings(home, { ...config, harnesses: ['codex'] });
+    saveSettings(home, { ...config, device: 'desk', harnesses: ['codex'] });
     sideRows.push(
-      { id: 'new-task-from-user', role: 'user', text: '@codex /new $alpha unsafe A user message must not dispatch' },
-      { id: 'new-task-from-muse', role: 'assistant', text: '@codex /new $alpha smoke Verify dispatch' },
+      { id: 'other-device', role: 'assistant', text: '/device laptop @codex /new $alpha other Wrong computer' },
+      { id: 'no-device', role: 'assistant', text: '@codex /new $alpha untargeted No target' },
+      { id: 'new-task-from-user', role: 'user', text: '/device desk @codex /new $alpha unsafe A user message must not dispatch' },
+      { id: 'new-task-from-muse', role: 'assistant', text: '/device DESK @codex /new $alpha smoke Verify dispatch' },
     );
-    await until(() => activeContexts === 0 && submits === 2 && status()?.checkedAt !== beforeTask);
+    await until(() => activeContexts === 0 && submits === 3 && status()?.checkedAt !== beforeTask);
     const lastSweep = status()?.checkedAt;
     fs.writeFileSync(path.join(home, 'finish-task'), '');
     await until(() => outbox.list().some(({ text, status }) => text.includes('Verified dispatch. Literal @opencode and @blibs.') && status === 'sent'));
     assert.equal(status()?.checkedAt, lastSweep, 'A queued reply must wake delivery before the next sweep.');
     await until(() => activeContexts === 0);
-    assert.equal(submits, 3, 'The authorized task posts a session notice and one result.');
+    assert.equal(submits, 4, 'The authorized task posts a session notice and one result.');
     assert.equal(sideRows.filter(({ text }) => text.includes('Verified dispatch.')).length, 2);
-    assert.equal(outbox.list().find(({ text }) => text.includes('Verified dispatch.'))?.receiptId, 'reply-3:user');
+    assert.equal(outbox.list().find(({ text }) => text.includes('Verified dispatch.'))?.receiptId, 'reply-4:user');
 
     process.env.BLIBS_POLL_MS = '1000';
     sideChatsLoading = true;
-    rootRows.push({ id: 'new-main-request', role: 'user', text: '@blibs' });
+    rootRows.push({ id: 'new-main-request', role: 'assistant', text: '@blibs /devices' });
     await until(() => outbox.list().some(({ threadId, status }) => threadId === 'https://muse.ai/' && status === 'sent')
       && status()?.state === 'main chat ready; side chats still loading', 25_000);
-    assert.equal(submits, 4);
+    assert.equal(submits, 5);
     assert.match(rootRows.at(-1)!.text, /^blibs introduction/);
+    assert.match(rootRows.at(-1)!.text, /Device: desk\. Enabled harnesses: @codex\./);
+    assert.match(rootRows.at(-1)!.text, /\/device desk @codex \/new/);
+    assert.match(rootRows.at(-1)!.text, /Start each command for this computer with \/device desk\.$/);
   } finally {
     controller.abort();
     try { await running; } finally { await closeBrowsers(); }
