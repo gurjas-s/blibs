@@ -24,6 +24,7 @@ blibs config set projects-dir PATH
 blibs config set device NAME
 blibs config unset device
 blibs harness enable | disable ID
+blibs harness permissions ID full|restricted  Default is full
 blibs harness model ID MODEL           Use "default" to clear the override
 
 Harness IDs: ${HARNESS_KINDS.map(({ id }) => id).join(', ')}`;
@@ -187,7 +188,11 @@ async function main([command, action, value, ...args]: string[]): Promise<void> 
       const settings = readSettings(home);
       if (action === 'enable' && !args.length) settings.harnesses = [...new Set([...settings.harnesses, id])];
       else if (action === 'disable' && !args.length) settings.harnesses = settings.harnesses.filter((entry) => entry !== id);
-      else if (action === 'model' && args.length === 1) {
+      else if (action === 'permissions' && args.length === 1) {
+        const mode = args[0];
+        if (mode !== 'full' && mode !== 'restricted') throw new Error('Use full or restricted.');
+        settings.permissions[id] = mode;
+      } else if (action === 'model' && args.length === 1) {
         const model = parseModel(args[0]);
         if (!model) throw new Error('Enter a model ID or use "default".');
         if (model === 'default') delete settings.models[id];

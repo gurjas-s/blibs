@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { HARNESS_KINDS } from '../server/harness/registry.ts';
 import { Outbox } from '../server/outbox.ts';
 import { localCommand } from '../src/service/device.ts';
 import { museThread } from '../src/service/muse.ts';
@@ -29,7 +30,9 @@ test('CLI saves project and harness settings and imports existing relay preferen
   const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], {
     encoding: 'utf8', env: { ...process.env, BLIBS_HOME: home },
   });
+  const permissions = { codex: 'full', 'claude-code': 'full', opencode: 'full' };
   assert.deepEqual(JSON.parse(run('config', 'show').stdout), {
+    permissions,
     projectsDir: projects, harnesses: ['codex'], models: { codex: 'existing-model' },
   });
   assert.equal(run('setup', '--projects-dir', projects, '--harnesses', 'opencode,opencode', '--no-start', '--no-login').status, 0);
@@ -42,8 +45,38 @@ test('CLI saves project and harness settings and imports existing relay preferen
   assert.equal(run('harness', 'model', 'codex', 'default').status, 0);
   assert.notEqual(run('config', 'set', 'projects-dir', path.join(home, 'missing')).status, 0);
   assert.notEqual(run('harness', 'enable', 'fake-id').status, 0);
-  assert.deepEqual(JSON.parse(run('config', 'show').stdout), { projectsDir: projects, harnesses: ['codex'], models: {} });
+  assert.deepEqual(JSON.parse(run('config', 'show').stdout), { projectsDir: projects, harnesses: ['codex'], models: {}, permissions });
+  assert.equal(run('harness', 'permissions', 'codex', 'restricted').status, 0);
+  assert.notEqual(run('harness', 'permissions', 'codex', 'invalid').status, 0);
+  assert.deepEqual(JSON.parse(run('config', 'show').stdout).permissions, { ...permissions, codex: 'restricted' });
+  assert.equal(run('harness', 'permissions', 'codex', 'full').status, 0);
+  assert.deepEqual(JSON.parse(run('config', 'show').stdout).permissions, permissions);
   assert.equal(JSON.parse(fs.readFileSync(path.join(history, 'relay-state.json'), 'utf8')).modelDefaults.codex, 'existing-model');
+});
+
+test('harness commands use full permissions by default and honor restricted settings', async (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'blibs-permissions-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const script = path.join(cwd, 'capture.cjs');
+  fs.writeFileSync(script, "require('node:fs').writeFileSync('args.json', JSON.stringify(process.argv.slice(2)))");
+  const flags = [
+    ['codex', '--dangerously-bypass-approvals-and-sandbox', ['--sandbox', 'workspace-write', 'approval_policy=never']],
+    ['claude-code', '--dangerously-skip-permissions', ['--restricted', '--strict-mcp-config', 'acceptEdits']],
+    ['opencode', '--auto', []],
+  ] as const;
+  for (const [id, full, restricted] of flags) {
+    const kind = HARNESS_KINDS.find((entry) => entry.id === id)!;
+    const command = JSON.stringify([process.execPath, script, ...kind.defaultCommand.split(' ').slice(1)]);
+    const harness = kind.create({ cwd, command });
+    for (const permissions of [undefined, 'restricted', 'full'] as const) {
+      const sessionId = permissions === undefined ? undefined : '7aa19336-c84f-4318-a991-bf4cf7b3ab3a';
+      await harness.start('test', { permissions, sessionId }).promise;
+      const args: string[] = JSON.parse(fs.readFileSync(path.join(cwd, 'args.json'), 'utf8'));
+      assert.equal(args.includes(full), permissions !== 'restricted', id);
+      for (const flag of restricted) assert.equal(args.includes(flag), permissions === 'restricted', flag);
+      if (sessionId) assert.ok(args.includes(sessionId));
+    }
+  }
 });
 
 test('Muse thread validation limits outbox navigation to the chat origin', () => {

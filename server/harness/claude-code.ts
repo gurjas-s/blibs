@@ -52,9 +52,12 @@ export class ClaudeCodeHarness implements Harness {
     if (!file) return failedRun('the Claude Code command is empty');
     if (run.sessionId && !isUuidSessionId(run.sessionId)) return failedRun('invalid Claude Code session ID');
 
-    // Allow edits in the selected project. Skip shell tools and MCP servers.
-    args.push('--print', '--output-format', 'stream-json', '--verbose',
-      '--restricted', '--strict-mcp-config', '--permission-mode', 'acceptEdits');
+    args.push('--print', '--output-format', 'stream-json', '--verbose');
+    if (run.permissions === 'restricted') {
+      args.push('--restricted', '--strict-mcp-config', '--permission-mode', 'acceptEdits');
+    } else {
+      args.push('--dangerously-skip-permissions');
+    }
     if (run.model) args.push('--model', run.model);
     if (run.sessionId) args.push('--resume', run.sessionId);
 

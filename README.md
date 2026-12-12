@@ -42,12 +42,26 @@ blibs harness enable codex
 blibs harness disable opencode
 blibs harness model codex MODEL_ID
 blibs harness model codex default
+blibs harness permissions codex restricted
+blibs harness permissions codex full
 blibs status
 blibs logs
 blibs replies
 ```
 
-Changes apply on the next sync. Use `blibs login` when Muse needs a new sign-in.
+Each harness defaults to `full`, including after an upgrade if you have no
+saved permission setting. Muse tasks can run commands and change files
+outside the project without approval. Enable only harnesses you trust.
+Use `blibs config show` to check the mode for each harness.
+
+| Harness ID | Full | Restricted |
+| --- | --- | --- |
+| `codex` | Skip approvals and disable the sandbox (YOLO) | Use the workspace-write sandbox without approval prompts |
+| `claude-code` | Skip permission checks | Use restricted mode with automatic edits and strict MCP configuration |
+| `opencode` | Use `--auto` to approve requests unless a rule denies them | Use OpenCode's configured permissions |
+
+Changes apply to new and resumed tasks after the next sync. They do not
+change a running task. Use `blibs login` when Muse needs a new sign-in.
 Stop a foreground run before signing in again. On macOS, `blibs login` pauses
 and resumes the login service for you. Use `blibs stop` to stop the service
 and remove it from login, or `blibs start` to enable it again. To use a custom
