@@ -80,6 +80,7 @@ export class OpenCodeHarness implements Harness {
       finalArgs.push('--session', run.sessionId);
     }
     finalArgs = setFlag(finalArgs, ['--format'], 'json');
+    if (run.permissions !== 'restricted' && !finalArgs.includes('--auto')) finalArgs.push('--auto');
     finalArgs.push(prompt);
 
     const startedAt = performance.now();

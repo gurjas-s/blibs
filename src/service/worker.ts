@@ -230,6 +230,7 @@ async function syncMuse(
               const next = settings.models[id];
               if (next !== model) applied = service.updateProjects(undefined, next ?? null, id);
             }
+            service.updatePermissions(settings.permissions);
             device = settings.device;
             settingsKey = nextKey;
           }

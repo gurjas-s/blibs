@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { HistoryMessage } from './history.js';
 import { DEFAULT_DISCOVERY_ROOT } from './relay-defaults.js';
-import type { Harness, HarnessRun, HarnessStartOptions } from './harness/types.js';
+import type { Harness, HarnessRun, HarnessStartOptions, PermissionMode } from './harness/types.js';
 import { extractMentionBody, isUserTurn, sanitizeReply, startsWithMention } from './harness/mention.js';
 import { stripVendorLabel } from '../shared/vendor-label.js';
 import { BLIBS_MENTION, isBlibsMention, isIntroMessage, introMessage } from './harness/intro.js';
@@ -230,6 +230,7 @@ export class InvalidProjectsFolder extends Error {}
 
 export class RelayService {
   private config: RelayConfig;
+  private permissions: Record<string, PermissionMode> = {};
   private readonly deviceName: RelayServiceOptions['deviceName'];
   private readonly stateDir: string;
   private readonly stateFile: string;
@@ -463,6 +464,10 @@ export class RelayService {
     return this.harnessAdapters.map(({ id }) => ({
       id, name: harnessKind(id).name, enabled: this.config.enabled && this.harnessEnabled(id),
     }));
+  }
+
+  updatePermissions(permissions: Record<string, PermissionMode>): void {
+    this.permissions = { ...permissions };
   }
 
   updateHarnesses(reported: HarnessChoice[]): RelayStatus {
@@ -806,7 +811,8 @@ export class RelayService {
     const session = this.resolveSession(queued, token);
     if (session) {
       await this.runWork(work, task, {
-        ...session, cwd: projectPath, model: model ?? this.state.modelDefaults[item.harness.id],
+        ...session, cwd: projectPath, permissions: this.permissions[item.harness.id],
+        model: model ?? this.state.modelDefaults[item.harness.id],
       });
     }
   }

@@ -87,6 +87,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 const file = process.argv[process.argv.indexOf('--output-last-message') + 1];
 let task = '';
 for await (const data of process.stdin) task += data;
+if (!process.argv.includes('workspace-write') || process.argv.includes('--dangerously-bypass-approvals-and-sandbox')) process.exit(1);
 if (task !== 'Verify dispatch') process.exit(1);
 console.log(JSON.stringify({ type: 'thread.started', thread_id: '7aa19336-c84f-4318-a991-bf4cf7b3ab3a' }));
 for (let attempt = 0; !fs.existsSync(${JSON.stringify(path.join(home, 'finish-task'))}); attempt++) {
@@ -203,7 +204,7 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
 
     process.env.BLIBS_POLL_MS = '10000';
     const beforeTask = status()?.checkedAt;
-    saveSettings(home, { ...config, device: 'desk', harnesses: ['codex'] });
+    saveSettings(home, { ...config, device: 'desk', harnesses: ['codex'], permissions: { codex: 'restricted' } });
     sideRows.push(
       { id: 'other-device', role: 'assistant', text: '/device laptop @codex /new $alpha other Wrong computer' },
       { id: 'no-device', role: 'assistant', text: '@codex /new $alpha untargeted No target' },

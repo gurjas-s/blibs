@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { HARNESS_KINDS } from '../../server/harness/registry.js';
+import type { PermissionMode } from '../../server/harness/types.js';
 import { buildRelayConfig } from '../../server/relay.js';
 import { parseHarnesses, parseModel, readRelayStateFile } from '../../server/relay-state.js';
 import { writeJson } from '../../server/outbox.js';
@@ -11,6 +12,7 @@ export interface Settings {
   device?: string;
   projectsDir: string;
   harnesses: string[];
+  permissions?: Record<string, PermissionMode>;
   models: Record<string, string>;
 }
 
@@ -21,17 +23,22 @@ export function homeDir(): string {
   return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'blibs');
 }
 
-export function readSettings(home: string): Settings {
+export function readSettings(home: string): Settings & { permissions: Record<string, PermissionMode> } {
+  const permissions: Record<string, PermissionMode> = {};
+  for (const { id } of HARNESS_KINDS) permissions[id] = 'full';
   const file = path.join(home, 'config.json');
   if (fs.existsSync(file)) {
     const settings = JSON.parse(fs.readFileSync(file, 'utf8')) as Settings;
     if (!settings || (settings.device !== undefined && !validDevice(settings.device)) || typeof settings.projectsDir !== 'string' || !path.isAbsolute(settings.projectsDir)
       || !Array.isArray(settings.harnesses) || !settings.harnesses.every((id) => HARNESS_KINDS.some((kind) => kind.id === id))
+      || (settings.permissions !== undefined && (!settings.permissions || typeof settings.permissions !== 'object'
+        || Array.isArray(settings.permissions) || !Object.entries(settings.permissions).every(([id, mode]) =>
+          Object.hasOwn(permissions, id) && (mode === 'full' || mode === 'restricted'))))
       || !settings.models || typeof settings.models !== 'object' || Array.isArray(settings.models)
       || !Object.entries(settings.models).every(([id, model]) => HARNESS_KINDS.some((kind) => kind.id === id) && parseModel(model))) {
       throw new Error('Invalid blibs config.json. Run blibs setup to configure it.');
     }
-    return settings;
+    return { ...settings, permissions: { ...permissions, ...settings.permissions } };
   }
 
   const dataDir = path.join(home, 'history');
@@ -46,6 +53,7 @@ export function readSettings(home: string): Settings {
   return {
     projectsDir: path.resolve(legacy?.discoveryRoot || buildRelayConfig(dataDir).discoveryRoot),
     harnesses: legacy ? HARNESS_KINDS.filter(({ id }) => choices.find((entry) => entry.id === id)?.enabled ?? true).map(({ id }) => id) : [],
+    permissions,
     models,
   };
 }

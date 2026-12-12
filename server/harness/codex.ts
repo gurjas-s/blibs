@@ -92,7 +92,9 @@ export class CodexHarness implements Harness {
     const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'blibs-codex-'));
     const output = path.join(outputDir, 'reply.txt');
     const cleanup = (): void => { fs.rmSync(outputDir, { recursive: true, force: true }); };
-    args.push('--skip-git-repo-check', '--sandbox', 'workspace-write', '-c', 'approval_policy=never');
+    args.push('--skip-git-repo-check');
+    if (run.permissions === 'restricted') args.push('--sandbox', 'workspace-write', '-c', 'approval_policy=never');
+    else args.push('--dangerously-bypass-approvals-and-sandbox');
     if (run.sessionId) args.push('resume');
     args.push('--json', '--output-last-message', output);
     if (run.model) args.push('--model', run.model);

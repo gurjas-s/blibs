@@ -39,6 +39,14 @@ the project, model, and harness selection cases. Use an isolated project
 if you test with an actual harness. Do not capture real chats or credentials
 in screenshots, logs, or committed files.
 
+## Check harness permissions
+
+Run `npm run check`. The [service tests](../../../../tests/service.test.ts)
+check the default and saved modes and inspect the launch arguments for all
+three harnesses. Run `npm run e2e:built`. The mock worker changes the Codex
+mode to `restricted` after startup. The fake Codex command checks for the
+workspace-write sandbox and rejects the approval bypass flag.
+
 ## Check model suggestions
 
 Run `npm run check`. The Codex relay test sends `--model astra-6.3` to a

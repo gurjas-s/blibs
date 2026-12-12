@@ -22,8 +22,11 @@ export interface HarnessRun {
   kill(): void;
 }
 
+export type PermissionMode = 'full' | 'restricted';
+
 /** Per-run overrides. The harness falls back to its configured values. */
 export interface HarnessStartOptions {
+  permissions?: PermissionMode;
   sessionId?: string;
   onSessionCreated?: (sessionId: string) => void;
   cwd?: string;
