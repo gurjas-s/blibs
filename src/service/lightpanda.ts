@@ -471,17 +471,14 @@ function readSessionState(file: string): SessionState {
   return { cookies: parsed.cookies, origins: parsed.origins };
 }
 
-export async function openLightpanda(home: string, storageState: string, compact = false): Promise<MuseContext> {
+export async function openLightpanda(home: string, storageState: string): Promise<MuseContext> {
   const executable = await install(home);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'blibs-lp-'));
   const socket = path.join(directory, 'cdp.sock');
   // Collect garbage sooner and cap idle server resources to a single local CDP client.
   const child = spawn(executable, [
     'serve', '--unix-socket', socket, '--cdp-max-connections', '1', '--disable-metrics', '--v8-gc-auto-min-mb', '1',
-    '--v8-flags-unsafe', [
-      '--optimize-for-size --max-semi-space-size=1 --single-threaded',
-      compact ? '--max-old-space-size=53 --minor-ms --min-semi-space-size=1 --stress-flush-code --no-script-streaming --jitless' : '',
-    ].filter(Boolean).join(' '),
+    '--v8-flags-unsafe', '--optimize-for-size --max-semi-space-size=1 --single-threaded',
   ], {
     env: {
       ...process.env,

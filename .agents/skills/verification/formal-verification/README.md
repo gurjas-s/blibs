@@ -13,7 +13,8 @@ The [spec guide](../../../../tests/specs/README.md) lists the assumptions,
 invariants, and TLC setup. The model ends when the relay queues a reply,
 fails, or stops. The browser worker imports the first sync before it starts
 the relay. The mock Muse test checks that this step sends no replies. The
-model omits queue capacity and browser delivery. The delivery tests cover
+worker routes device commands before relay intake. The mock Muse test
+checks this filter. The model covers one local relay. It omits queue capacity and browser delivery. The delivery tests cover
 outcomes after a reply enters the outbox. The model checks that only
 explicit session commands can queue work. It also checks ownership, rejection of unavailable sessions,
 session notices, and persistence across restart. It checks that the relay

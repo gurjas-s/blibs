@@ -136,6 +136,7 @@ interface PendingProjectTask {
 }
 
 export interface RelayServiceOptions {
+  deviceName?: () => string | undefined;
   config: RelayConfig;
   harness: Harness;
   stateDir: string;
@@ -229,6 +230,7 @@ export class InvalidProjectsFolder extends Error {}
 
 export class RelayService {
   private config: RelayConfig;
+  private readonly deviceName: RelayServiceOptions['deviceName'];
   private readonly stateDir: string;
   private readonly stateFile: string;
   private readonly harnessAdapters: Harness[];
@@ -247,6 +249,7 @@ export class RelayService {
 
   constructor(options: RelayServiceOptions) {
     this.config = options.config;
+    this.deviceName = options.deviceName;
     this.stateDir = options.stateDir;
     this.stateFile = path.join(options.stateDir, 'relay-state.json');
     this.harnessAdapters = [options.harness];
@@ -476,7 +479,7 @@ export class RelayService {
 
   /** Record and send one introduction reply. It is not a harness run. */
   private announceIntro(message: HistoryMessage): void {
-    const text = introMessage(this.harnesses());
+    const text = introMessage(this.harnesses(), this.deviceName?.());
     // sanitizeReply would strip the example tag from the suggested first task.
     this.tellProvider(message, text, false);
     try {

@@ -122,7 +122,7 @@ async function main() {
       'max-sync-mib': { type: 'string' }, stress: { type: 'string' } },
   });
   if (values.help) {
-    console.log('npm run perf:muse -- --sync [--max-sync-mib 100] [--stress 8]');
+    console.log('npm run perf:muse -- --sync [--max-sync-mib LIMIT] [--stress 8]');
     console.log('BLIBS_PERF_THREAD=URL npm run perf:muse -- --check');
     console.log('BLIBS_PERF_THREAD=URL npm run perf:muse -- --send [opencode codex claude-code]');
     return;
@@ -173,9 +173,8 @@ async function main() {
         const measurements = await runBenchmark({ directory, sync: true }, controller.signal);
         const peak = measurements.phases.sync?.peak.total;
         const belowLimit = maxSyncMiB === undefined ? undefined : peak !== undefined && peak < maxSyncMiB;
-        const compactCompleted = values.stress === undefined ? undefined : measurements.browserMode === 'compact';
-        console.log(JSON.stringify({ run, unit: 'MiB', ...measurements, maxSyncMiB, belowLimit, compactCompleted }));
-        if (!measurements.ok || belowLimit === false || compactCompleted === false) process.exitCode = 1;
+        console.log(JSON.stringify({ run, unit: 'MiB', ...measurements, maxSyncMiB, belowLimit }));
+        if (!measurements.ok || belowLimit === false) process.exitCode = 1;
       }
       return;
     }

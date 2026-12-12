@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Outbox } from '../server/outbox.ts';
+import { localCommand } from '../src/service/device.ts';
 import { museThread } from '../src/service/muse.ts';
 
 test('CLI saves project and harness settings and imports existing relay preferences', (t) => {
@@ -32,6 +33,10 @@ test('CLI saves project and harness settings and imports existing relay preferen
     projectsDir: projects, harnesses: ['codex'], models: { codex: 'existing-model' },
   });
   assert.equal(run('setup', '--projects-dir', projects, '--harnesses', 'opencode,opencode', '--no-start', '--no-login').status, 0);
+  assert.equal(run('config', 'set', 'device', 'Desk-1').status, 0);
+  assert.notEqual(run('config', 'set', 'device', 'bad name').status, 0);
+  assert.equal(JSON.parse(run('config', 'show').stdout).device, 'desk-1');
+  assert.equal(run('config', 'unset', 'device').status, 0);
   assert.equal(run('harness', 'enable', 'codex').status, 0);
   assert.equal(run('harness', 'disable', 'opencode').status, 0);
   assert.equal(run('harness', 'model', 'codex', 'default').status, 0);
@@ -167,4 +172,20 @@ test('macOS CLI applies compact Node settings in the same process before startin
   assert.equal(original.compact, false);
   assert.deepEqual(compact, { pid: original.pid, compact: true });
   assert.deepEqual(extra, []);
+});
+
+test('only the addressed device receives the command with its original role label', () => {
+  const text = 'You: /device Desk @codex /resume $alpha first Continue';
+  assert.equal(localCommand(text, 'desk'), 'You: @codex /resume $alpha first Continue');
+  assert.equal(localCommand(text, 'desktop'), '');
+  assert.equal(localCommand('/device desk @blibs'), '');
+  assert.equal(localCommand('@blibs'), '@blibs');
+  for (const device of ['desk', 'laptop']) {
+    assert.equal(localCommand('@blibs', device), '@blibs');
+    assert.equal(localCommand('You: @blibs /devices', device), 'You: @blibs /devices');
+    assert.equal(localCommand('@blibs /devices @codex', device), '');
+    assert.equal(localCommand('@codex /new $alpha first Test', device), '');
+  }
+  assert.equal(localCommand('/device @blibs', 'desk'), '');
+  assert.equal(localCommand('/clear', 'desk'), '/clear');
 });

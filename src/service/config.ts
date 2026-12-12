@@ -5,8 +5,10 @@ import { HARNESS_KINDS } from '../../server/harness/registry.js';
 import { buildRelayConfig } from '../../server/relay.js';
 import { parseHarnesses, parseModel, readRelayStateFile } from '../../server/relay-state.js';
 import { writeJson } from '../../server/outbox.js';
+import { validDevice } from './device.js';
 
 export interface Settings {
+  device?: string;
   projectsDir: string;
   harnesses: string[];
   models: Record<string, string>;
@@ -23,7 +25,7 @@ export function readSettings(home: string): Settings {
   const file = path.join(home, 'config.json');
   if (fs.existsSync(file)) {
     const settings = JSON.parse(fs.readFileSync(file, 'utf8')) as Settings;
-    if (!settings || typeof settings.projectsDir !== 'string' || !path.isAbsolute(settings.projectsDir)
+    if (!settings || (settings.device !== undefined && !validDevice(settings.device)) || typeof settings.projectsDir !== 'string' || !path.isAbsolute(settings.projectsDir)
       || !Array.isArray(settings.harnesses) || !settings.harnesses.every((id) => HARNESS_KINDS.some((kind) => kind.id === id))
       || !settings.models || typeof settings.models !== 'object' || Array.isArray(settings.models)
       || !Object.entries(settings.models).every(([id, model]) => HARNESS_KINDS.some((kind) => kind.id === id) && parseModel(model))) {

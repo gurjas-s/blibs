@@ -6,6 +6,7 @@ import { HARNESS_KINDS, harnessKind } from '../../server/harness/registry.js';
 import { USER_ECHO_LABEL } from '../../server/harness/mention.js';
 import { Outbox, writeJson } from '../../server/outbox.js';
 import { buildRelayConfig, RelayService } from '../../server/relay.js';
+import { localCommand } from './device.js';
 import { readSettings, saveSettings } from './config.js';
 import { acquireProfile, openLightpanda } from './lightpanda.js';
 import type { MuseContext } from './lightpanda.js';
@@ -77,48 +78,20 @@ export async function login(home: string): Promise<void> {
   }
 }
 
-async function backgroundBrowser(home: string, compact: boolean): Promise<MuseContext> {
+async function backgroundBrowser(home: string): Promise<MuseContext> {
   const session = path.join(home, 'muse-session.json');
   if (!fs.existsSync(session)) throw new Error('Run blibs login once to initialize the Lightpanda session.');
-  return openLightpanda(home, session, compact);
+  return openLightpanda(home, session);
 }
 
 export async function runService(
   home: string,
   controller: AbortController,
-  openBrowser: (home: string, compact: boolean) => Promise<MuseContext> = backgroundBrowser,
-  compact = process.platform === 'darwin',
+  openBrowser: (home: string) => Promise<MuseContext> = backgroundBrowser,
 ): Promise<void> {
   const release = acquireProfile(home);
   try {
-    if (!compact) {
-      await syncMuse(home, controller, () => openBrowser(home, false));
-      return;
-    }
-    const attempt = new AbortController();
-    const abort = (): void => { attempt.abort(); };
-    if (controller.signal.aborted) return;
-    controller.signal.addEventListener('abort', abort, { once: true });
-    let browserFailed = false;
-    const onBrowserFailure = (): void => { browserFailed = true; };
-    try {
-      await syncMuse(home, attempt, async () => {
-        try {
-          return await openBrowser(home, true);
-        } catch (error) {
-          onBrowserFailure();
-          abort();
-          throw error;
-        }
-      }, onBrowserFailure);
-    } finally {
-      controller.signal.removeEventListener('abort', abort);
-    }
-    // Stop the old browser and close its stores before restarting with the same outbox.
-    if (browserFailed && !controller.signal.aborted) {
-      console.log('blibs: restarting without the compact browser settings');
-      await syncMuse(home, controller, () => openBrowser(home, false));
-    }
+    await syncMuse(home, controller, () => openBrowser(home));
   } finally {
     release();
   }
@@ -126,13 +99,11 @@ export async function runService(
 
 async function syncMuse(
   home: string, controller: AbortController, openBrowser: () => Promise<MuseContext>,
-  onBrowserFailure?: () => void,
 ): Promise<void> {
   const { signal } = controller;
   let context: MuseContext | undefined;
   let browser: MuseBrowser | undefined;
   const handleClose = (): void => {
-    if (!signal.aborted) onBrowserFailure?.();
     controller.abort();
   };
   const park = async (persist: boolean): Promise<void> => {
@@ -187,14 +158,17 @@ async function syncMuse(
     const delivery = new ReplyDelivery(outbox, activeBrowser, (thread) =>
       userIds.all(thread).map((row) => String(row.sourceId)));
 
+    let device: string | undefined;
     const startRelay = (): RelayService => {
       const config = buildRelayConfig(dataDir, { provider: 'muse' });
       return new RelayService({
         config,
+        deviceName: () => device,
         harness: harnessKind(config.harnessId).create({ command: config.command, cwd: config.cwd }),
         stateDir: dataDir,
         enqueue: (provider, text, threadId) => {
-          outbox.enqueue(provider, text, threadId);
+          const reply = device ? `${text}\n\nStart each command for this computer with /device ${device}.` : text;
+          outbox.enqueue(provider, reply, threadId);
           if (provider === 'muse') delivery.notify();
         },
         knownThreads: store.threads('muse'),
@@ -219,7 +193,7 @@ async function syncMuse(
         const failedReplies = replies.filter(({ status }) => status === 'failed').length;
         writeJson(statusFile, {
           pid: process.pid, state, queuedReplies, unconfirmedReplies, failedReplies,
-          browserMode: onBrowserFailure ? 'compact' : 'regular',
+          browserMode: 'regular',
           checkedAt: new Date().toISOString(),
         });
       };
@@ -256,11 +230,14 @@ async function syncMuse(
               const next = settings.models[id];
               if (next !== model) applied = service.updateProjects(undefined, next ?? null, id);
             }
+            device = settings.device;
             settingsKey = nextKey;
           }
           if (!seeding) {
             result = await browser.sweep((messages) => {
-              store.import(messages, false, (added) => service.observeBatch(added));
+              store.import(messages, false, (added) => service.observeBatch(added.map((message) => ({
+                ...message, text: localCommand(message.text, settings.device),
+              }))));
             }, signal, deliver);
           }
           if (signal.aborted) break;

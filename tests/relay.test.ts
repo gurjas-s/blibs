@@ -881,3 +881,17 @@ test('Muse runs Claude Code, preserves its sessions across restart, and hides er
     header + '\n\nlocal-default|Set context|Follow up');
   assert.ok((await outbox(server)).every(({ text }) => !/intermediate response|private failure details/.test(text)));
 });
+
+test('device discovery advertises only enabled harnesses and local command examples', () => {
+  const choices = [
+    { id: 'codex', name: 'Codex', enabled: true },
+    { id: 'opencode', name: 'OpenCode', enabled: false },
+  ];
+  const desk = introMessage(choices, 'desk');
+  assert.match(desk, /Device: desk\. Enabled harnesses: @codex\./);
+  assert.match(desk, /\/device desk @codex \/sessions/);
+  assert.doesNotMatch(desk, /@opencode/);
+  const laptop = introMessage([], 'laptop');
+  assert.match(laptop, /Device: laptop\. Enabled harnesses: none\./);
+  assert.doesNotMatch(laptop, /\/new|undefined/);
+});
