@@ -200,6 +200,28 @@ test('each displayed project token selects its own folder and preserves the task
   }
 });
 
+test('Muse can set effort for one task without changing session defaults', async () => {
+  const server = await startRelay();
+  for (const [i, task] of ['--effort extreme run', '--effort', '--effort high', '--effort low --effort high run'].entries()) {
+    await importMuse(server, `@opencode /new $alpha first ${task}`, `invalid-${i}`);
+    assert.match((await outbox(server)).at(-1)?.text ?? '', /Use --effort/);
+  }
+  assert.equal(runs(server).length, 0);
+  const cases = [
+    ['/new', '--effort high review', '#high', 'review'],
+    ['/resume', '--effort=low summarize', '#low', 'summarize'],
+    ['/resume', '--effort medium revise', '#medium', 'revise'],
+    ['/resume', 'explain --effort high', '', 'explain --effort high'],
+  ];
+  for (const [i, [command, task, variant, prompt]] of cases.entries()) {
+    await importMuse(server, `@opencode ${command} $alpha first ${task}`, `effort-${i}`);
+    await waitForRunCount(server, i + 1);
+    const run = runs(server)[i];
+    assert.equal(run.args[run.args.indexOf('--model') + 1], DEFAULT_RELAY_MODEL + variant);
+    assert.equal(run.prompt, prompt);
+  }
+});
+
 test('a plain project task never starts or reuses a session', async () => {
   const server = await startRelay();
   await importMuse(server, '@opencode $alpha first task', 'implicit-new');
@@ -233,6 +255,7 @@ test('named sessions keep separate histories and resume by name after restart', 
   const intro = (await outbox(server)).at(-1)?.text ?? '';
   assert.ok(intro.includes('@opencode /new $<project> <name> <task>'));
   assert.ok(intro.includes('@opencode /sessions $<project>'));
+  assert.ok(intro.includes('--effort high'));
   assert.ok(intro.includes('@opencode /resume $<project> <name> <task>'));
   assert.doesNotMatch(intro, /ask the user/i);
 

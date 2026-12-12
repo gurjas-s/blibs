@@ -115,6 +115,7 @@ interface RelayWork {
   task: string;
   projectPath: string;
   session: SessionRequest;
+  effort?: 'low' | 'medium' | 'high';
 }
 
 interface ActiveWork {
@@ -744,7 +745,7 @@ export class RelayService {
       const index = this.workQueue.findIndex(({ projectPath }) => !this.active.has(projectPath));
       if (index === -1) return;
       const [queued] = this.workQueue.splice(index, 1);
-      const { item, task, projectPath } = queued;
+      const { item, projectPath } = queued;
       let sessionId: string | undefined;
       try {
         if (!this.canDispatch(item)) continue;
@@ -766,7 +767,7 @@ export class RelayService {
       }
       const work = { item, startedAt: Date.now() };
       this.active.set(projectPath, work);
-      void this.runWork(work, task, projectPath, sessionId).catch(() => {
+      void this.runWork(work, queued, sessionId).catch(() => {
         if (!this.closed) this.failDispatch(item);
       }).finally(() => {
         this.active.delete(projectPath);
@@ -812,8 +813,19 @@ export class RelayService {
       if (action === '/sessions' && !value) return this.showSessions(item, choice, startedAt);
       if (extra && task && (action === '/resume' || (action === '/new' && SESSION_NAME.test(value)))) {
         const session: SessionRequest = action === '/resume' ? { kind: 'resume', selector: value } : { kind: 'new', name: value };
+        let effort: RelayWork['effort'];
+        let prompt = task;
+        if (/^--effort(?:\s|=|$)/i.test(task)) {
+          const match = /^--effort(?:\s+|=)(\S+)\s+([\s\S]+)$/i.exec(task);
+          const level = match?.[1].toLowerCase();
+          if (!match || (level !== 'low' && level !== 'medium' && level !== 'high') || /^--effort(?:\s|=|$)/i.test(match[2])) {
+            return this.finishChoices(item, `${CHOICES_HEADER}\n\nUse --effort low, medium, or high once before the task. Include the full task.`, startedAt);
+          }
+          effort = level;
+          prompt = match[2];
+        }
         this.pendingProjectTasks.delete(item.threadId);
-        this.workQueue.push({ item, task, projectPath: choice.path, session });
+        this.workQueue.push({ item, task: prompt, effort, projectPath: choice.path, session });
         return;
       }
       return this.finishChoices(item, [CHOICES_HEADER, '', ...sessionCommands(this.harness.mention)].join('\n'), startedAt);
@@ -864,7 +876,7 @@ export class RelayService {
     this.finishRun(item.id, startedAt, sent, sent ? undefined : 'outbox write failed');
   }
 
-  private async runWork(work: ActiveWork, task: string, projectPath: string, sessionId: string): Promise<void> {
+  private async runWork(work: ActiveWork, { task, projectPath, effort }: RelayWork, sessionId: string): Promise<void> {
     const { item, startedAt } = work;
     this.state.lastRun = { state: 'running', messageId: item.id, startedAt };
     this.save();
@@ -873,10 +885,11 @@ export class RelayService {
       harness: this.config.harnessId,
       model: this.config.model ?? 'default',
     });
+    const model = this.config.model ?? DEFAULT_RELAY_MODEL;
     const run = this.harness.start(buildPrompt(task), {
       sessionId,
       cwd: projectPath,
-      model: this.config.model,
+      model: effort ? `${model.split('#')[0]}#${effort}` : this.config.model,
     });
     work.run = run;
     let ok = false;

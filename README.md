@@ -75,6 +75,13 @@ IDs. Send `@opencode /sessions $alpha` to list the session names for the
   the task. Existing sessions remain available as `Default`, and named
   sessions persist across restart.
 
+To request a reasoning effort level for one task, put `--effort low`,
+`--effort medium`, or `--effort high` after the session name. For example,
+send `@opencode /new $alpha first --effort high review the changes`.
+Use the same option with `/resume`. blibs sends the level as an OpenCode
+model variant (`provider/model#high`). Support depends on the model.
+Omit the option to use the configured model unchanged.
+
 A project mention such as `@opencode $alpha <task>` lists the sessions. If
 the project is unclear, blibs lists project IDs and gives Muse a request ID.
 Muse can reply with `@opencode /select <request-id> $<project>` to see the
