@@ -143,22 +143,37 @@ function modelDistance(left: string, right: string): number {
   return previous[right.length];
 }
 
+function modelParts(name: string): string[] {
+  // Keep dotted versions together so 2.1 does not match 2.10.
+  return name.match(/[a-z]+|\d+(?:\.\d+)*/g) ?? [];
+}
+
 /** Offer exact IDs that the assistant can use in a replacement command. */
 export function formatModelChoices(requested: string, models: readonly string[]): string {
   const query = requested.split('#', 1)[0].toLowerCase();
   const slash = query.indexOf('/');
   const provider = slash === -1 ? undefined : query.slice(0, slash);
   const name = query.slice(slash + 1);
+  const parts = modelParts(name).sort();
+  const normalized = parts.join('-');
+  const words = parts.filter(part => /^[a-z]/.test(part));
+  const versions = parts.filter(part => /^\d/.test(part));
   const matches = models.map((id) => {
     const candidate = id.toLowerCase();
     const separator = candidate.indexOf('/');
     const key = candidate.slice(separator + 1);
+    const tokens = modelParts(key).sort();
+    const wordMatches = words.filter(word => tokens.includes(word)).length;
+    const versionMatches = versions.filter(version => tokens.includes(version)).length;
     let distance = 0;
-    if (!key.split(/[-_.:/]+/).includes(name)) {
-      distance = key.includes(name) ? 1 : 2 + modelDistance(name, key);
+    if (!tokens.includes(name)) {
+      if (key.includes(name)) distance = 1;
+      else if (wordMatches) distance = 2 + modelDistance(normalized, tokens.join('-'));
+      else distance = 2 + modelDistance(name, key);
     }
-    return { id, distance, providerMatches: candidate.slice(0, separator) === provider };
+    return { id, wordMatches, versionMatches, distance, providerMatches: candidate.slice(0, separator) === provider };
   }).sort((left, right) =>
+    right.wordMatches - left.wordMatches || right.versionMatches - left.versionMatches ||
     left.distance - right.distance || Number(right.providerMatches) - Number(left.providerMatches)
     || right.id.localeCompare(left.id, 'en', { numeric: true }),
   ).slice(0, 5);
