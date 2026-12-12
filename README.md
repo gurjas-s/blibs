@@ -80,7 +80,9 @@ To request a reasoning effort level for one task, put `--effort low`,
 send `@opencode /new $alpha first --effort high review the changes`.
 Use the same option with `/resume`. blibs sends the level as an OpenCode
 model variant (`provider/model#high`). Support depends on the model.
-Omit the option to use the configured model unchanged.
+Omit the option or use `--effort default` to use the model’s default effort.
+In both cases, blibs removes any `#variant` from the model ID for that run.
+The saved model stays the same.
 
 A project mention such as `@opencode $alpha <task>` lists the sessions. If
 the project is unclear, blibs lists project IDs and gives Muse a request ID.

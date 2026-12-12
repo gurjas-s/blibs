@@ -818,10 +818,10 @@ export class RelayService {
         if (/^--effort(?:\s|=|$)/i.test(task)) {
           const match = /^--effort(?:\s+|=)(\S+)\s+([\s\S]+)$/i.exec(task);
           const level = match?.[1].toLowerCase();
-          if (!match || (level !== 'low' && level !== 'medium' && level !== 'high') || /^--effort(?:\s|=|$)/i.test(match[2])) {
-            return this.finishChoices(item, `${CHOICES_HEADER}\n\nUse --effort low, medium, or high once before the task. Include the full task.`, startedAt);
+          if (!match || (level !== 'default' && level !== 'low' && level !== 'medium' && level !== 'high') || /^--effort(?:\s|=|$)/i.test(match[2])) {
+            return this.finishChoices(item, `${CHOICES_HEADER}\n\nUse --effort default, low, medium, or high once before the task. Include the full task.`, startedAt);
           }
-          effort = level;
+          if (level !== 'default') effort = level;
           prompt = match[2];
         }
         this.pendingProjectTasks.delete(item.threadId);
@@ -881,15 +881,16 @@ export class RelayService {
     this.state.lastRun = { state: 'running', messageId: item.id, startedAt };
     this.save();
 
+    const [baseModel] = (this.config.model ?? DEFAULT_RELAY_MODEL).split('#');
+    const model = effort ? `${baseModel}#${effort}` : baseModel;
     this.log('harness-start', item.id, {
       harness: this.config.harnessId,
-      model: this.config.model ?? 'default',
+      model,
     });
-    const model = this.config.model ?? DEFAULT_RELAY_MODEL;
     const run = this.harness.start(buildPrompt(task), {
       sessionId,
       cwd: projectPath,
-      model: effort ? `${model.split('#')[0]}#${effort}` : this.config.model,
+      model,
     });
     work.run = run;
     let ok = false;

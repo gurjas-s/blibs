@@ -92,7 +92,7 @@ export function sessionCommands(mention: string, project = '$<project>'): string
     `For a separate task, start a clean session with ${mention} /new ${project} <name> <task>. Use one name with letters, numbers, underscores, or hyphens. Start with a letter or number.`,
     `If you need the available names, list sessions with ${mention} /sessions ${project}.`,
     `For a follow-up, use the session name from the conversation. Send ${mention} /resume ${project} <name> <task> with the full task.`,
-    'For /new or /resume, you can put --effort low, --effort medium, or --effort high before the task. This applies to one task. The model must support the level.',
+    'For /new or /resume, you can put --effort low, --effort medium, or --effort high before the task. This applies to one task. The model must support the level. Omit the option or use --effort default for the model’s default effort.',
   ];
 }
 

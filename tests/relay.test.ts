@@ -49,7 +49,7 @@ if (prompt.includes('WAIT_HARNESS')) {
 process.stdout.write('harness reply: ' + prompt + '\\n');
 `;
 
-async function startRelay(): Promise<RelayServer> {
+async function startRelay(model?: string): Promise<RelayServer> {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'blibs-relay-data-'));
   const harnessDir = mkdtempSync(path.join(tmpdir(), 'blibs-relay-harness-'));
   const projectsDir = realpathSync(mkdtempSync(path.join(tmpdir(), 'blibs-relay-projects-')));
@@ -63,6 +63,7 @@ async function startRelay(): Promise<RelayServer> {
   seed.close();
   const createServer = () => createProxyServer(dataDir, {}, { relay: {
     enabled: true,
+    model,
     provider: 'muse',
     command: JSON.stringify([process.execPath, fake]),
     cwd: harnessDir,
@@ -201,7 +202,7 @@ test('each displayed project token selects its own folder and preserves the task
 });
 
 test('Muse can set effort for one task without changing session defaults', async () => {
-  const server = await startRelay();
+  const server = await startRelay('provider/model#medium');
   for (const [i, task] of ['--effort extreme run', '--effort', '--effort high', '--effort low --effort high run'].entries()) {
     await importMuse(server, `@opencode /new $alpha first ${task}`, `invalid-${i}`);
     assert.match((await outbox(server)).at(-1)?.text ?? '', /Use --effort/);
@@ -209,6 +210,7 @@ test('Muse can set effort for one task without changing session defaults', async
   assert.equal(runs(server).length, 0);
   const cases = [
     ['/new', '--effort high review', '#high', 'review'],
+    ['/resume', '--effort default check', '', 'check'],
     ['/resume', '--effort=low summarize', '#low', 'summarize'],
     ['/resume', '--effort medium revise', '#medium', 'revise'],
     ['/resume', 'explain --effort high', '', 'explain --effort high'],
@@ -217,7 +219,7 @@ test('Muse can set effort for one task without changing session defaults', async
     await importMuse(server, `@opencode ${command} $alpha first ${task}`, `effort-${i}`);
     await waitForRunCount(server, i + 1);
     const run = runs(server)[i];
-    assert.equal(run.args[run.args.indexOf('--model') + 1], DEFAULT_RELAY_MODEL + variant);
+    assert.equal(run.args[run.args.indexOf('--model') + 1], 'provider/model' + variant);
     assert.equal(run.prompt, prompt);
   }
 });
@@ -256,6 +258,7 @@ test('named sessions keep separate histories and resume by name after restart', 
   assert.ok(intro.includes('@opencode /new $<project> <name> <task>'));
   assert.ok(intro.includes('@opencode /sessions $<project>'));
   assert.ok(intro.includes('--effort high'));
+  assert.ok(intro.includes('--effort default'));
   assert.ok(intro.includes('@opencode /resume $<project> <name> <task>'));
   assert.doesNotMatch(intro, /ask the user/i);
 

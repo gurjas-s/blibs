@@ -105,6 +105,6 @@ The live check stops Electron and removes its temporary projects when it ends. U
 - `tests/e2e/live-muse.spec.ts` checks the provider composer, relay, and file contents in step 1.
 - The relay test `Muse can set effort for one task without changing session defaults`
   sends `@opencode /new $alpha first --effort high review`. Check that the
-  model ends in `#high` and the prompt is `review`. Resume with another
-  level, then omit the option. Check that the last run uses the configured
-  model. Invalid or repeated levels must give instructions and start no run.
+  model ends in `#high` and the prompt is `review`. Resume with `--effort default`, then
+  try other levels and omit the option. Check that both default cases use
+  `provider/model` even when the saved model is `provider/model#medium`. Invalid or repeated levels must give instructions and start no run.
