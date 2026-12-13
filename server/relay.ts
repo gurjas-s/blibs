@@ -199,7 +199,12 @@ export function isTimeLabel(text: string): boolean {
 }
 
 export function buildPrompt(task: string): string {
-  return task.trim();
+  return [
+    'Muse relayed this request. Follow the user’s explicit requirements and the project instructions.',
+    'Inspect the project and use your own technical judgment. Treat suggestions from Muse as optional.',
+    '',
+    task.trim(),
+  ].join('\n');
 }
 
 // A signed-out vendor page scrapes marketing text, so its root is not a chat.

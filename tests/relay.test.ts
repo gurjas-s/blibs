@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, test } from 'node:test';
+import { buildPrompt } from '../server/relay.ts';
 import { createProxyServer } from '../server/proxy.ts';
 import { HistoryStore } from '../server/history.ts';
 import { buildProjectChoices, formatModelChoices, formatProjectList } from '../server/harness/project-reply.ts';
@@ -27,6 +28,20 @@ interface RelayServer {
   restart: () => Promise<void>;
 }
 
+test('the harness can choose an approach and receives the complete request', () => {
+  const task = 'Use SQLite.\nKeep the existing schema.';
+  const prompt = buildPrompt(task);
+  assert.match(prompt, /Follow the user’s explicit requirements and the project instructions/);
+  assert.match(prompt, /Treat suggestions from Muse as optional/);
+  assert.ok(prompt.endsWith('\n\n' + task));
+});
+
+const readTask = `function readTask(input) {
+  const guidance = ${JSON.stringify(buildPrompt(''))};
+  if (!input.startsWith(guidance)) throw new Error('Missing harness guidance');
+  return input.slice(guidance.length);
+}`;
+
 const FAKE_HARNESS = `import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -37,7 +52,8 @@ if (args.at(-1) === 'models') {
   process.stdout.write(fs.readFileSync(catalog, 'utf8'));
   process.exit(0);
 }
-const prompt = args.at(-1) || '';
+${readTask}
+const prompt = readTask(args.at(-1) || '');
 const json = args.includes('--format') && args[args.indexOf('--format') + 1] === 'json';
 const session = args.includes('--session') ? args[args.indexOf('--session') + 1] : 'ses_' + randomBytes(12).toString('hex');
 if (prompt.includes('FAIL_BEFORE_SESSION')) process.exit(3);
@@ -84,7 +100,8 @@ if (args[0] === 'app-server') {
     }
   }
 } else {
-  const prompt = fs.readFileSync(0, 'utf8');
+  ${readTask}
+const prompt = readTask(fs.readFileSync(0, 'utf8'));
   const output = args[args.indexOf('--output-last-message') + 1];
   const resumed = args.includes('resume');
   const thread = resumed ? args.at(-3) : randomUUID();
@@ -109,7 +126,8 @@ if (args[0] === 'app-server') {
 const FAKE_CLAUDE_CODE = `import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 const args = process.argv.slice(2);
-const prompt = fs.readFileSync(0, 'utf8');
+${readTask}
+const prompt = readTask(fs.readFileSync(0, 'utf8'));
 const option = (flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
 const resumed = option('--resume');
 const session_id = resumed ?? randomUUID();
@@ -631,6 +649,9 @@ test('project replies and the introduction use the same task format', () => {
   assert.ok(projectList.includes('@opencode /select abc123 $<project>'));
   const intro = introMessage([{ id: 'opencode', name: 'OpenCode', enabled: true }]);
   assert.match(intro, /blibs is a desktop control panel/);
+  assert.match(intro, /preserve all explicit requirements/);
+  assert.match(intro, /Do not invent requirements or implementation steps/);
+  assert.match(intro, /On \/resume, send only the new request or feedback/);
   assert.match(intro, /sends that task to OpenCode/);
   assert.ok(intro.includes('@opencode /new $<project> <name> <task>'));
   assert.ok(intro.includes('@opencode /select <request-id> $<project>'));
@@ -903,6 +924,7 @@ test('device discovery advertises only enabled harnesses and local command examp
   const desk = introMessage(choices, 'desk');
   assert.match(desk, /Device: desk\. Enabled harnesses: @codex\./);
   assert.match(desk, /\/device desk @codex \/sessions/);
+  assert.match(desk, /Trust the harness to investigate/);
   assert.doesNotMatch(desk, /@opencode/);
   const laptop = introMessage([], 'laptop');
   assert.match(laptop, /Device: laptop\. Enabled harnesses: none\./);
