@@ -1,49 +1,148 @@
-# End-to-end verification for blibs
+# Verify the Muse service
 
-Select a guide for the changed feature. Use the
-[verification skill](../SKILL.md) to decide which steps to run.
+Run `npm ci`, `npm run build`, and `npm exec -- playwright-core install chromium`
+with Node.js 24. Run `npm run e2e:built`. The
+[Muse smoke test](../../../../tests/e2e/muse.spec.ts) serves mock pages in a
+temporary profile. It uses the Muse layout with the side-chat list already
+open. The mock list uses a stream writer before it displays the chats. It checks that first sync imports existing messages without
+sending a reply. It then checks a new request, a reply in its source side chat,
+and a fresh-page receipt without a second send after restart. The fixture
+checks that the worker closes the browser after a sweep and opens it again
+when a harness result becomes available before the next sweep. The delivery
+unit tests cover offline receipt checks, delayed confirmation, and failure
+of one conversation while another reply is delivered. A fake Codex command
+checks dispatch and the result in the same chat. On macOS or Linux, set
+`BLIBS_TEST_LIGHTPANDA=1` to run the worker test against Lightpanda. A second
+fixture checks the state handoff, composer actions, and restore of updated
+local storage across a Lightpanda restart. The worker fixture also checks that the main
+chat receives its reply while the side-chat list stays on its loading screen.
 
-## Shared setup
+## Authenticated Muse check
 
-Install the dependencies and build the app with the
-[onboarding skill](../../onboarding/SKILL.md). Start a manual mock session
-with `npm run mock:desktop`.
+Install Chrome or Edge for the live check. Use a dedicated signed-in test
+account and an isolated directory. Use
+`BLIBS_HOME` on each CLI command. Run `npm run setup -- --no-start` and
+sign in. Use a temporary projects directory and leave harnesses disabled for
+a chat-only check.
 
-- The launcher prints the panel, backend, and DevTools URLs. Use those URLs
-  in the steps. Set `BLIBS_PANEL_URL` and `BLIBS_BACKEND_URL` in the shell
-  where you run the guide's commands.
-- Each session uses its own ports, profile, history, fake harness, and
-  temporary `alpha` and `beta` project folders.
-- The mock sign-in uses scripted steps. Hidden vendor views can load public
-  pages and stay signed out.
-- Quit blibs or press Ctrl+C in the launcher terminal to stop the session and
-  remove its temporary data.
-- For checks, evidence, and display requirements, see
-  [validate](../../validate/SKILL.md).
+1. Close the setup window and run `npm start`. Wait for `blibs status` to
+   report `ready`. In a checkout, run `node build/src/service/cli.js status`.
+2. Open Muse in another browser session or on a phone. Send `@blibs` with a
+   unique suffix in a test conversation.
+3. Check that the introduction appears once in that conversation. Check
+   that the outbox record has status `sent` and one attempt.
+4. Restart the service. Check that it returns to `ready` without signing
+   in again and leaves the reply count unchanged.
 
-After building, run `npm run e2e:built` for the smoke suite. To run one
-check, pass its name before the spec path:
+Use the [relay tests](../../../../tests/relay.test.ts) for named sessions and
+the project, model, and harness selection cases. Use an isolated project
+if you test with an actual harness. Do not capture real chats or credentials
+in screenshots, logs, or committed files.
+
+## Check harness permissions
+
+Run `npm run check`. The [service tests](../../../../tests/service.test.ts)
+check the default and saved modes and inspect the launch arguments for all
+three harnesses. Run `npm run e2e:built`. The mock worker changes the Codex
+mode to `restricted` after startup. The fake Codex command checks for the
+workspace-write sandbox and rejects the approval bypass flag.
+
+## Check model suggestions
+
+Run `npm run check`. The Codex relay test sends `--model astra-6.3` to a
+mock catalog. Check that the first choice is `gpt-6.3-astra`, followed by
+`gpt-6.2-astra` and `gpt-6-astra`. The request must leave the session list
+empty. The test then sends an exact model ID to start a session.
+
+## Check computer selection
+
+The mock composer delays the Send button after input. Check that the worker
+waits for it and submits once. The worker uses regular Lightpanda settings for sync and delivery.
+
+The mock worker test sets the device to `desk` during sync. It checks that
+only the assistant task for `desk` runs and that the introduction includes
+the device prefix. The [service tests](../../../../tests/service.test.ts)
+check name validation, user labels and unnamed installations.
+
+For a signed-in check, use the isolated setup above on two computers.
+Set the names with `blibs config set device desk` and
+`blibs config set device laptop`. Send `/device desk @blibs` in the test
+chat. Check that only the desk outbox has a new reply. Repeat for laptop.
+Send `@blibs /devices` and check for one reply per computer. Check each
+name and its enabled harnesses. Ask Muse to list projects on one computer.
+Check that only the selected computer replies.
+
+## Measure service memory on macOS
+
+Leave all harnesses disabled. Run the service with the default sync interval
+and wait for `ready`. Use the service PID from `blibs status` and
+`ps -axo pid,ppid,comm` to find the Lightpanda child during a sync.
+Pass the worker PID and any active Lightpanda PID to macOS
+`footprint --noCategories`. Sample during and between syncs. Between syncs,
+only the worker should remain. Report the range and machine. Exclude the
+browser that sends the test message.
+
+## Measure a harness and live reply on macOS
+
+Build blibs with Node.js 24. Sign in to Muse with `blibs login`. Install
+and sign in to Codex, Claude Code, and OpenCode. Use a dedicated, saved Muse
+side chat with at least one user message. Copy its `https://muse.ai/thread/…`
+URL after you reopen the chat from the side-chat list.
+
+Set `BLIBS_PERF_THREAD` to that URL. Set `BLIBS_HOME` if the signed-in profile
+is in a separate directory. Check the target before sending:
 
 ```sh
-node --import tsx --test --test-name-pattern='part of the test name' tests/e2e/smoke.spec.ts
+npm run perf:muse -- --check
 ```
 
-The spec saves screenshots in `tests/e2e/artifacts/`.
+Run all three harnesses, or pass one or more harness IDs:
 
-## Feature map
+```sh
+npm run perf:muse -- --send
+npm run perf:muse -- --send codex
+```
 
-| User-facing feature | Document | Main automated check |
-| --- | --- | --- |
-| Onboarding and first run | [onboarding.md](onboarding.md) | `smoke.spec.ts`: `first run shows the connections matrix and does not reappear` |
-| Connections and assistant chat | [connections-chat.md](connections-chat.md) | `smoke.spec.ts`: `Connections applies the saved folder and harness setting to Muse requests`; `panel shows a selected chat and a readable message thread`; `connections.test.ts` |
-| blibs introduction and harness replies | [blibs-intro.md](blibs-intro.md) | `smoke.spec.ts`: `an @blibs mention shows the introduction and a harness reply says which harness sent it`; `relay.test.ts` |
-| OpenCode project selection | [project-selection.md](project-selection.md) | `relay.test.ts`; `live-muse.spec.ts` |
-| Vendor login and sessions | [vendor-login.md](vendor-login.md) | `smoke.spec.ts`: `vendor sign-in entry point shows mocked steps and returns home` |
-| Chat and sending | [chat-sending.md](chat-sending.md) | `smoke.spec.ts`: `panel shows a selected chat and a readable message thread`; `proxy.test.ts`: outbox; `search-desktop.cjs`: delayed echo |
-| Sync and status | [sync-status.md](sync-status.md) | `proxy.test.ts`: legacy imports; `test-harness.ts`: health and sweep |
-| Theme and app shell | [theme-app-shell.md](theme-app-shell.md) | `smoke.spec.ts`: theme control and layout |
-| Conversation search | [conversation-search.md](conversation-search.md) | `history.test.ts`; `search-desktop.cjs` |
-| Icon and branding | [icon-branding.md](icon-branding.md) | `build`; `verify-clean-build`; `smoke.spec.ts`: title |
+This test runs each real adapter in a temporary project. It uses the saved
+model setting for each harness. Each successful run posts one synthetic
+reply to the test chat and checks for its receipt after a fresh page load.
+The messages remain in the chat. If a run reports an unconfirmed reply,
+check the chat before you run it again.
 
-Use [write-verification-guide](../../write-verification-guide/SKILL.md) to
-update or add a guide.
+Each output line gives the sample count, median total, and peak breakdown
+for three phases. The phases are the harness run, live reply delivery, and
+idle after Lightpanda exits. The peak groups all processes from the same
+sample. Values are in MiB. The output excludes other services, chat text,
+and login data. A failed run reports an error and keeps any measurements it
+collected. Compare runs on the same machine with the same models and test
+chat.
+
+### Measure sync without sending a reply
+
+Run `npm run perf:muse -- --sync` on macOS with a saved Muse session.
+The benchmark uses a temporary profile. It measures the initial main and
+side chat sync and then measures idle with the worker still running. The
+initial sync imports history without dispatching commands or sending replies.
+No test chat URL is required. Check that the result has `"ok":true` and
+compare `phases.sync.peak.total` across runs. The peak is the largest
+combined sample of Node and Lightpanda, in MiB. Add `--max-sync-mib 100`
+to make the command fail when the sampled peak reaches or exceeds 100 MiB.
+
+Check that `browserMode` is `regular`. The worker closes Lightpanda between
+syncs. The mock test also checks recovery after a browser disconnect and service restart.
+
+Use `--stress 8` to repeat the live sync with eight fresh profiles copied
+from the same signed-in session. Add `--max-sync-mib` with a limit to check
+the peak of each run.
+
+```sh
+npm run perf:muse -- --sync --stress 8
+```
+
+## Check OpenCode effort
+
+Run `npm run check`. The OpenCode effort tests in the [relay suite](../../../../tests/relay.test.ts)
+use a saved model of `provider/model#medium`. For both `/new` and `/resume`,
+check that omitted effort and `--effort default` pass `provider/model`.
+Low, medium, and high must replace the suffix for one task. Check that
+invalid or repeated options start no session.

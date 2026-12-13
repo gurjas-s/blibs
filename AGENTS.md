@@ -1,23 +1,16 @@
 # Working on blibs
 
-blibs is an Electron app that syncs chats from persistent provider sessions
-and queues replies. Read [README.md](README.md) before making changes.
+blibs runs a local Muse browser worker and sends tasks to local harnesses.
+Read [README.md](README.md) before making changes.
 
 ## Architecture
 
-- `src/main/` owns windows, vendor sessions, IPC, and sync timers. `login.ts`
-  owns sign-in windows and events.
-- `src/preload/` collects and sends messages inside vendor views.
-  `panel.ts` exposes the narrow desktop bridge.
-- `src/renderer/` is the React panel. Route data and storage through
-  `client.ts` and desktop actions through `desktop.ts`. Use typed props and
-  callbacks. Keep Node, Electron, backend imports, and direct data access
-  out of components. Show sign-in events inline and preserve Back, Cancel,
-  and Escape.
-- `server/` owns local HTTP routes, imports, and the outbox. It uses ES
-  modules. The main process and preloads build to CommonJS.
-- `tests/` contains unit, HTTP, and desktop tests. `tests/e2e/` contains the
-  desktop harness and specs.
+- `src/service/` owns the CLI, settings, browser profile, sync, and reply
+  delivery. Use typed interfaces between the browser worker and relay.
+- `server/` owns history, the outbox, relay state, and harness adapters.
+  The service calls these modules in the same process.
+- `tests/` contains unit and relay tests. `tests/e2e/` exercises the worker
+  in Chromium. CI uses an isolated profile and mock conversations.
 
 ## Development rules
 
@@ -27,16 +20,11 @@ and queues replies. Read [README.md](README.md) before making changes.
 - Add or extend automated tests for each new feature. Cover the main flow
   and branches with distinct outcomes. Test changes to delivery, storage,
   and session state.
-- Keep vendor access in the main process and preload. Validate IPC senders
-  and payloads. Keep session credentials in Electron's persistent partitions
-  and expose only scoped desktop actions and navigation.
-- Keep credentials, cookies, session data, and real chats out of the
-  repository, logs, and artifacts. Keep screenshots and one-time evidence
-  out of Git. Leave generated `build/`, `dist/`, and `node_modules/` files to
-  their scripts.
-- Keep the `blibs` name in the menu, About panel, and window title. Use the
-  icon from `assets/` for the Dock and window. After editing
-  `assets/icon.svg`, run `npm run icons` on macOS and commit its output.
+- Validate Muse origins, conversation targets, and payloads before relay
+  intake or reply delivery. Keep Muse credentials in the dedicated local
+  browser profile. Keep credentials, cookies, session data, and real chats
+  out of the repository, logs, and artifacts. Leave generated output to the
+  build scripts.
 - Keep `--force` in the TypeScript build so it regenerates missing output
   with the incremental cache present.
 
@@ -48,13 +36,12 @@ off a change. It covers local checks, guide updates, review, and PR CI.
 | Task | Skill |
 | --- | --- |
 | Set up a checkout or fix startup | [onboarding](.agents/skills/onboarding/SKILL.md) |
-| Change renderer UI | [design](.agents/skills/design/SKILL.md) |
 | Write or update a TLA+ spec | User-level `statechart` |
 | Verify user-facing or modeled behavior | [verification](.agents/skills/verification/SKILL.md) |
 | Maintain E2E and formal verification guides | [write-verification-guide](.agents/skills/write-verification-guide/SKILL.md) |
 
-When you write or change a TLA+ spec, use the user-level statechart skill to generate
-or update its Mermaid diagram in `tests/specs/`. See the
+When you write or change a TLA+ spec, use the user-level statechart skill to
+generate or update its Mermaid diagram in `tests/specs/`. See the
 [spec guide](tests/specs/README.md) for the chart workflow.
 
 ## Review

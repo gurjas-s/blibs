@@ -92,7 +92,11 @@ export function sessionCommands(mention: string, project = '$<project>'): string
     `For a separate task, start a clean session with ${mention} /new ${project} <name> <task>. Use one name with letters, numbers, underscores, or hyphens. Start with a letter or number.`,
     `If you need the available names, list sessions with ${mention} /sessions ${project}.`,
     `For a follow-up, use the session name from the conversation. Send ${mention} /resume ${project} <name> <task> with the full task.`,
-    'For /new or /resume, you can put --effort low, --effort medium, or --effort high before the task. This applies to one task. The model must support the level. Omit the option or use --effort default for the model’s default effort.',
+    ...(mention === '@opencode' ? [
+      'For OpenCode, put --effort low, --effort medium, or --effort high after any --model option and before the task. Omit effort or use --effort default for the model default.',
+    ] : []),
+    'If blibs lists model IDs, choose an exact ID from the list and resend the full command and task.',
+    'If the user requests a model, put --model <model-id> after the session name and before the task. Use provider/model for OpenCode and a Codex model ID for Codex. Omit the option to use the configured default.',
   ];
 }
 
@@ -124,4 +128,64 @@ export function formatProjectList(
 
 export function unknownProjectNote(name: string, options: ReplyOptions): string {
   return `The project "${name.slice(0, REASON_LIMIT)}" is unavailable in ${displayPath(options.root)}.`;
+}
+
+function modelDistance(left: string, right: string): number {
+  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let row = 1; row <= left.length; row += 1) {
+    const current = [row];
+    for (let column = 1; column <= right.length; column += 1) {
+      current[column] = Math.min(
+        previous[column] + 1,
+        current[column - 1] + 1,
+        previous[column - 1] + Number(left[row - 1] !== right[column - 1]),
+      );
+    }
+    previous = current;
+  }
+  return previous[right.length];
+}
+
+function modelParts(name: string): string[] {
+  // Keep dotted versions together so 2.1 does not match 2.10.
+  return name.match(/[a-z]+|\d+(?:\.\d+)*/g) ?? [];
+}
+
+/** Offer exact IDs that the assistant can use in a replacement command. */
+export function formatModelChoices(requested: string, models: readonly string[]): string {
+  const query = requested.split('#', 1)[0].toLowerCase();
+  const slash = query.indexOf('/');
+  const provider = slash === -1 ? undefined : query.slice(0, slash);
+  const name = query.slice(slash + 1);
+  const parts = modelParts(name).sort();
+  const normalized = parts.join('-');
+  const words = parts.filter(part => /^[a-z]/.test(part));
+  const versions = parts.filter(part => /^\d/.test(part));
+  const matches = models.map((id) => {
+    const candidate = id.toLowerCase();
+    const separator = candidate.indexOf('/');
+    const key = candidate.slice(separator + 1);
+    const tokens = modelParts(key).sort();
+    const wordMatches = words.filter(word => tokens.includes(word)).length;
+    const versionMatches = versions.filter(version => tokens.includes(version)).length;
+    let distance = 0;
+    if (!tokens.includes(name)) {
+      if (key.includes(name)) distance = 1;
+      else if (wordMatches) distance = 2 + modelDistance(normalized, tokens.join('-'));
+      else distance = 2 + modelDistance(name, key);
+    }
+    return { id, wordMatches, versionMatches, distance, providerMatches: candidate.slice(0, separator) === provider };
+  }).sort((left, right) =>
+    right.wordMatches - left.wordMatches || right.versionMatches - left.versionMatches ||
+    left.distance - right.distance || Number(right.providerMatches) - Number(left.providerMatches)
+    || right.id.localeCompare(left.id, 'en', { numeric: true }),
+  ).slice(0, 5);
+  return [
+    CHOICES_HEADER,
+    '',
+    'The requested model is unavailable in this project. Closest available model IDs:',
+    ...matches.map(({ id }) => `- ${id}`),
+    '',
+    'Choose an exact ID and resend the same /new or /resume command with --model <model-id> and the full task.',
+  ].join('\n');
 }

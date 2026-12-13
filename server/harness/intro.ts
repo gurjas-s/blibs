@@ -56,7 +56,22 @@ function preferredHarness(enabled: HarnessChoice[]): HarnessChoice | undefined {
  * text follows the same toggles that the panel shows. An empty report falls
  * back to the harnesses that this build can drive.
  */
-export function introMessage(choices: HarnessChoice[]): string {
+export function introMessage(choices: HarnessChoice[], device?: string): string {
+  if (device) {
+    const tags = choices.filter(({ enabled }) => enabled).map(({ id }) => harnessTag(id));
+    const command = `/device ${device} ${tags[0]}`;
+    return [
+      INTRO_HEADER,
+      `Device: ${device}. Enabled harnesses: ${tags.join(', ') || 'none'}.`,
+      ...(tags.length ? [
+        'Wait for other devices to reply. Choose one with the requested project and harness.',
+        `To list projects here, send ${command} by itself.`,
+        `To list sessions, send ${command} /sessions $alpha.`,
+        `To start work, send ${command} /new $alpha first <task>. Use /resume on the same device to continue.`,
+        'Send each command as a separate message. Send the task to only one device.',
+      ] : ['Choose another device or enable a harness here.']),
+    ].join('\n');
+  }
   const available = choices.length ? choices : defaultChoices();
   const enabled = available.filter((choice) => choice.enabled);
   const enabledLine = enabled.length
@@ -78,6 +93,7 @@ export function introMessage(choices: HarnessChoice[]): string {
     lines.push(
       `How tagging works: start a message with a harness tag. For example, ${tag} /new $alpha fix-tests Fix the failing test sends that task to ${suggested.name}. blibs types the harness reply back into this chat.`,
       '',
+      ...(enabled.length > 1 ? [`Use the same commands with ${enabled.map(({ id }) => harnessTag(id)).join(' or ')}. Session names are specific to each harness.`, ''] : []),
       `Choose a project, then choose a session and include the full task. Only /new and /resume start work. Send ${tag} by itself to list projects.`,
       `To create a project, use ${projectCreationFormat(tag)}. Then use the returned project ID for your task.`,
       `When blibs lists projects for a saved task, match the project to the conversation and send ${projectSelectionFormat(tag)} using the request ID from that reply. Then send the full task with /new or /resume.`,

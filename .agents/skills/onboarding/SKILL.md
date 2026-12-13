@@ -1,14 +1,14 @@
 ---
 name: onboarding
-description: Set up a fresh blibs checkout or troubleshoot startup with an isolated mock launch.
+description: Set up a fresh blibs checkout and test startup with an isolated Muse profile.
 ---
 
-# Set up a contributor checkout
+# Start blibs
 
-Use Node.js 24. Run `npm ci`, then `npm run build`. Run
-`npm run mock:desktop` and confirm that Connections opens. Quit blibs or
-press Ctrl+C to clean up the session.
+1. Use Node.js 24. Run `npm ci` and `npm run build`.
+2. Run `npm exec -- playwright-core install chromium` to install the test browser.
+3. Run `npm run e2e:built` for an isolated startup and sync check.
+4. For a live check, use a separate `BLIBS_HOME`. Follow the
+   [Muse service guide](../verification/e2e-testing/README.md).
 
-See [README troubleshooting](../../../README.md#troubleshooting) for setup
-errors and [validate](../validate/SKILL.md#1-run-local-checks) for headless startup
-checks.
+See the [README](../../../README.md) for personal setup and commands.

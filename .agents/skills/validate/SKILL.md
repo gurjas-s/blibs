@@ -8,8 +8,7 @@ description: Run the blibs verification loop from local checks through review an
 ## Cover new behavior
 
 Exercise distinct outcomes through the normal entry point. Use unit or
-integration tests when they cover the behavior. Use desktop E2E when it
-depends on Electron or the provider. For a manual check, record the action,
+integration tests when they cover the behavior. Use browser E2E when it depends on the provider. For a manual check, record the action,
 expected result, and reason it needs a person.
 
 ## 1. Run local checks
@@ -18,15 +17,13 @@ expected result, and reason it needs a person.
 | --- | --- |
 | Documentation or skills only | Check changed links, paths, and commands. Exercise any new or changed workflow commands. |
 | Code | Run `npm run check` on Node.js 24. |
-| App startup, first run, or backend health route | Run the relevant mock smoke tests with `npm run e2e:built`. |
-| Panel behavior | Run the relevant desktop checks for the changed behavior. Use mocks for states that are hard to reproduce with the provider. |
+| Service startup, first run, or browser sync | Run the relevant mock smoke tests with `npm run e2e:built`. |
 | Build outputs, build scripts, or incremental cache | Also run `npm run verify:clean-build`. |
 | User-facing behavior, including UI-only changes | Use the [verification skill](../verification/SKILL.md) for the feature guide and live signed-in check. |
 | A TLA+ model or behavior it covers | Use the [formal verification guide](../verification/formal-verification/README.md). Include indirect effects through shared code. |
 
 Reuse one fresh build for the `:built` commands. Lint must pass without
-warnings. On headless Linux, run
-`xvfb-run -a npm run e2e:built` after the build.
+warnings. Install Chromium before the mock E2E check.
 
 Fix failures introduced by the change. If a failure appears unrelated,
 check the base revision when practical. Report the failing check, the
@@ -44,8 +41,7 @@ from the live signed-in check when they show the changed behavior. Screenshots o
 credentials, cookies, and private chat contents out of the capture. Use mock
 data when it fits the ticket. For an onboarding or sign-in change, capture the relevant
 onboarding, sign-in, and post-sign-in states. Use both themes when the
-change affects appearance in both. The smoke spec saves screenshots under
-`tests/e2e/artifacts/`.
+change affects appearance in both. The service has no desktop panel. Record CLI output for headless checks.
 
 Attach relevant screenshots to the PR when the host supports attachments.
 Otherwise, give the artifact paths in the task thread.

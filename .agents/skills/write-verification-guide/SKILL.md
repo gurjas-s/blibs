@@ -15,7 +15,7 @@ references. Keep commands or fixtures needed to reproduce the behavior.
 Link to shared setup and label steps that need the
 [authenticated provider workflow](../verification/SKILL.md#authenticated-provider-checks).
 Include cleanup or artifact details only when they differ from the shared
-workflow. See the [onboarding guide](../verification/e2e-testing/onboarding.md).
+workflow. See the [Muse service guide](../verification/e2e-testing/README.md).
 
 ## Formal verification guides
 

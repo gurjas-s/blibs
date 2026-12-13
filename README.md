@@ -1,215 +1,151 @@
-# blibs — one desktop app for your personal agents
+# blibs
 
-[![CI](https://github.com/gurjas-s/blibs/actions/workflows/ci.yml/badge.svg)](https://github.com/gurjas-s/blibs/actions/workflows/ci.yml)
+blibs connects Muse to Codex, Claude Code, and OpenCode on your computer.
+Chat on the Muse website or phone app. The blibs service reads Muse messages
+and posts harness replies in the same chat. It runs Lightpanda locally
+on macOS and Linux. Setup and settings use the CLI.
 
-blibs is a desktop control panel for **personal agents** — the always-on,
-action-taking kind (Meta **Muse**, OpenAI **Dots**, xAI **Grok**), not plain chatbots.
+## Set up blibs
 
-blibs connects each assistant to the local coding harnesses on your computer
-(**Claude Code**, **Codex**, **OpenCode**). You select the harnesses for each
-assistant one time. You also select the shared folder that the harnesses may
-read and write. Chat with all three assistants on their websites in one window.
+Use Node.js 24 and install Google Chrome or Microsoft Edge. Install and sign
+in to the harnesses you want to use.
+Put their commands on your PATH.
 
-blibs keeps your vendor sessions active so it can sync chats and send replies.
+From this checkout:
 
-## Contributor setup
-
-Use the [onboarding skill](.agents/skills/onboarding/SKILL.md) to set up a
-checkout and start blibs with a temporary profile and mock sign-in.
-
-See the [verification loop diagram](docs/verification-loop.md).
-
-## First run for personal use
-
-Prerequisites: Node.js 24.x (`node -v` must print `v24.…`). Electron 34's
-installer does not work on newer Node.js releases, so switch to Node 24 before
-installing (`fnm use 24` or `nvm use 24`). No browser setup needed — sessions
-live in the app.
-
-```bash
-npm ci             # install the exact dependency versions in package-lock.json
-npm run build      # typecheck + compile + bundle the panel
-npm start          # launch the desktop app
+```sh
+npm ci
+npm run build
+npm run setup
 ```
 
-`npm ci` fails with an actionable message if Electron's binary is missing,
-rather than letting `npm start` fail later with `Electron failed to install
-correctly`. After changing `package-lock.json`, use `npm install` locally and
-commit the updated lockfile; everyone else and CI use `npm ci`.
+Setup asks for a projects directory and the harnesses to enable. Each
+immediate subfolder of the directory is a project. Setup opens Chrome, or
+Edge if Chrome is unavailable. To choose Edge when both are installed, set
+`BLIBS_BROWSER_CHANNEL=msedge` when you run setup or sign in again. Complete
+Muse sign-in in the browser window. blibs saves the Muse session locally
+and closes the window. On macOS, setup starts a login service. On Linux,
+run `npm start` or use your OS service manager. The first run downloads a
+verified Lightpanda binary. On Windows, run blibs in WSL with a Linux
+Chrome or Edge installation for sign-in.
 
-The first start opens the **Connections** screen. It shows one row for each
-local harness and one column for each assistant. Turn on a supported harness. This build supports OpenCode for Muse. The other
-combinations show as unsupported. Set the shared folder. Select **Start chatting**.
+To install the CLI from a local package, run `npm pack` and
+`npm install -g ./blibs-0.1.0.tgz`, then run `blibs setup`. From a checkout,
+use `node build/src/service/cli.js` in place of `blibs`.
 
-Select **Connect another assistant** on the Connections screen to sign in to
-Muse, Dots, or Grok (once each). The **Agents** item in the sidebar opens the
-same sign-in screen. Sign-in opens the provider website in the center pane.
-If the vendor asks for a code or a CAPTCHA, complete that step on the website.
-Select **Check again** to check the connection. Select **Back to Agents** or
-press **Escape** to return to the sign-in screen.
+### Change settings
 
-Select a connected assistant in the sidebar to open its website in the center
-pane. The website shares its session with the background sync view. Send
-messages and copy or paste text using the website. Select **Connections** in
-the sidebar to change the harnesses or the folder.
+```sh
+blibs config show
+blibs config set projects-dir ~/Projects
+blibs harness enable codex
+blibs harness disable opencode
+blibs harness model codex MODEL_ID
+blibs harness model codex default
+blibs harness permissions codex restricted
+blibs harness permissions codex full
+blibs status
+blibs logs
+blibs replies
+```
 
-Chats flow in automatically. The app pushes seconds after chat content
-changes and checks once a minute as a backup. The panel pulls every 15 seconds
-by default. Change the auto-sync settings in **Settings**.
+Each harness defaults to `full`, including after an upgrade if you have no
+saved permission setting. Muse tasks can run commands and change files
+outside the project without approval. Enable only harnesses you trust.
+Use `blibs config show` to check the mode for each harness.
 
-**Ask blibs about itself:** tag `@blibs` in a chat. blibs sends one generated
-reply into the conversation and shows it in the panel. The reply explains what
-blibs does, lists the available and enabled harnesses, and explains how to send
-a task with a harness tag. It suggests the first enabled harness. When no
-harness is enabled, it says to turn one on in Connections.
+| Harness ID | Full | Restricted |
+| --- | --- | --- |
+| `codex` | Skip approvals and disable the sandbox (YOLO) | Use the workspace-write sandbox without approval prompts |
+| `claude-code` | Skip permission checks | Use restricted mode with automatic edits and strict MCP configuration |
+| `opencode` | Use `--auto` to approve requests unless a rule denies them | Use OpenCode's configured permissions |
 
-**Choose a project and session:** send `@opencode` by itself to list project
-IDs. Send `@opencode /sessions $alpha` to list the session names for the
-`alpha` project in this chat. Only `/new` and `/resume` start a harness task.
+Changes apply to new and resumed tasks after the next sync. They do not
+change a running task. Use `blibs login` when Muse needs a new sign-in.
+Stop a foreground run before signing in again. On macOS, `blibs login` pauses
+and resumes the login service for you. Use `blibs stop` to stop the service
+and remove it from login, or `blibs start` to enable it again. To use a custom
+harness command or model-server environment, run `blibs run` with those
+variables set.
 
-- Start with fresh context using `@opencode /new $alpha first <task>`. A
-  session name is one word of up to 40 characters. Use letters, numbers,
-  underscores, or hyphens, and start with a letter or number.
-- Continue an existing session using `@opencode /resume $alpha first <task>`.
-  Session names ignore case. blibs announces the session name before it starts
-  the task. Existing sessions remain available as `Default`, and named
-  sessions persist across restart.
+On macOS, blibs uses `~/Library/Application Support/blibs`. On Linux it uses
+`$XDG_CONFIG_HOME/blibs` or `~/.config/blibs`. On Windows it uses
+`%APPDATA%\blibs`. Set `BLIBS_HOME` to use an isolated directory.
+`config.json` stores preferences. `history/` stores relay and delivery
+state. The interactive profile lives in `muse-browser/` or
+`muse-browser-edge/`. Lightpanda reads the local `muse-session.json` file.
 
-To request a reasoning effort level for one task, put `--effort low`,
-`--effort medium`, or `--effort high` after the session name. For example,
-send `@opencode /new $alpha first --effort high review the changes`.
-Use the same option with `/resume`. blibs sends the level as an OpenCode
-model variant (`provider/model#high`). Support depends on the model.
-Omit the option or use `--effort default` to use the model’s default effort.
-In both cases, blibs removes any `#variant` from the model ID for that run.
-The saved model stays the same.
+If you used the Electron app, close it before setup. blibs reads the saved
+project and harness settings and reuses saved harness sessions. If you
+already use a browser-based version of blibs, run `blibs login` once after
+upgrading to initialize the Lightpanda session.
 
-A project mention such as `@opencode $alpha <task>` lists the sessions. If
-the project is unclear, blibs lists project IDs and gives Muse a request ID.
-Muse can reply with `@opencode /select <request-id> $<project>` to see the
-sessions, then send the full task with `/new` or `/resume`. A request ID can
-select a project once. Pending choices expire when blibs restarts, the chat
-is cleared, or the projects folder changes.
+## Use blibs from Muse
 
-To create a project, ask Muse for a new project. Muse sends
-`@opencode /new-project <name>`. blibs creates one empty folder in the
-configured projects directory and returns its project ID. Muse can use that
-ID with `/new` to start a session. You can
-also select **New project** in the **Connections** project picker. Use a name
-that starts with a letter or number and contains only letters, numbers,
-spaces, dots, underscores, and hyphens.
+Ask Muse to use a harness on a project. The existing command syntax still
+works. For examples and enabled harnesses, send `@blibs` in a Muse chat.
+blibs sets a baseline on first sync before it accepts new commands.
 
-**Harness replies:** a reply from a local coding harness starts with
-`Sent from user's harness (<harness name>).` The header shows where the message
-came from.
+- Muse can send `@codex` to list projects or
+  `@codex /sessions $alpha` to list sessions in the current chat.
+- To start work, Muse sends `@codex /new $alpha first <task>`. To continue
+  the session, it sends `@codex /resume $alpha first <task>`.
+- Muse can add `--model MODEL_ID` before the task for a single run. Use
+  `@opencode` or `@claude-code` to use another enabled harness.
+- For OpenCode, use `--effort low`, `--effort medium`, or `--effort high`
+  before the task on `/new` or `/resume`. Set an OpenCode model in blibs or
+  specify it first, as in `@opencode /new $alpha first --model provider/model --effort high review the changes`.
+  Omit effort or use `--effort default` to use the model default. Both
+  remove any saved `#variant` for this run. The saved model stays the same.
+- Muse can send `@codex /new-project <name>` to create an empty project in
+  the configured directory. If a project name is unclear, blibs returns a
+  request ID. Muse can select it with `@codex /select <request-id> $alpha`.
 
-The relay uses OpenCode. It uses the personal OpenCode Go provider with the
-Beam Free model by default. Set another model with `POST /api/relay/projects`
-and a `model` value in `provider/model` form. Set the projects directory with
-the `discoveryRoot` value. The relay uses only its immediate subfolders. A run
-that fails posts a short failure note into the chat.
+The service checks the main chat and side chats about every ten seconds.
+A queued reply wakes delivery between syncs. Blibs checks the reply in a
+fresh Muse page and records the message ID once Muse shows it. The service saves the Muse session and closes
+Lightpanda while it waits. It opens Lightpanda for the next sync or pending
+reply. Keep the computer awake and online to receive requests. If blibs cannot
+confirm that Muse posted a reply after a send attempt, `blibs status`
+counts it as unconfirmed. Use `blibs replies` to find its ID. If the
+reply is absent from the chat, stop blibs, run `blibs retry-reply ID`, then
+start blibs. It checks the chat again and delivers the saved result without
+running the harness again.
 
-## Relay logs
+### Use several computers with one Muse account
 
-Start blibs from a terminal with `npm start` to see the relay logs. Search for
-`blibs-relay` to see whether blibs skipped a request, matched a project,
-started a harness, or queued a reply. Search for `blibs-outbox` to see if the
-app acknowledged a send. The logs omit chat text, prompts, and harness output.
+Install the current version on each computer. Give each computer a unique
+name with `blibs config set device desk` or `blibs config set device laptop`.
+Use 1 to 32 letters, digits, underscores or hyphens. Start with a letter or
+digit. Names ignore case. Check each name with `blibs config show`.
+Computers with the same name can both run the same task.
 
-## Scripts
+Send `@blibs` or ask Muse to send `@blibs /devices`. Each named computer
+replies with its name and enabled harnesses when it syncs. Muse can check
+projects with `/device desk @codex`, choose a computer, and send the task
+only there. For example, Muse can send
+`/device desk @codex /new $alpha first Run tests`. It must use the same
+computer to select a project or resume a session. Each computer keeps its
+own projects and sessions. A computer that was offline can reply later.
 
-| Command | What |
-|---|---|
-| `npm run build` | Build the app |
-| `npm run check` | Build, lint, and run the tests against the build |
-| `npm start` | Launch the app (needs a prior `build`) |
-| `npm test` | Rebuilds, runs unit and HTTP route tests, then runs the desktop harness with temporary stores and ports |
-| `npm run e2e` | Build the app and run end-to-end checks; needs a display |
-| `npm run test:built` | Run unit, HTTP, and headless harness checks against the current build |
-| `npm run e2e:built` | Run desktop smoke checks against the current build |
-| `npm run mock:desktop` | Open the built app with a temporary profile and mock sign-in |
-| `npm run e2e:live` | Check the relay with a signed-in Muse profile and `BLIBS_LIVE_LOGIN=1` |
-| `npm run test:desktop` | Test search and citations; needs a display, but no model downloads |
-| `npm run smoke` | Check that the app starts; needs a display |
-| `npm run lint` | Check the code for lint errors |
-| `npm run test:specs` | Check the TLA+ model with TLC. See [setup](tests/specs/README.md) |
-| `npm run icons` | Regenerate the app PNG sizes, the macOS `.icns`, and the panel favicon from `assets/icon.svg`; needs macOS |
-| `npm run clean` | Wipe `build/` + `dist/` |
-| `npm run verify:clean-build` | Delete generated output, rebuild with the existing incremental cache, and check that all required output was regenerated |
+Named computers ignore harness commands without a target. A plain `/clear` still
+clears pending choices on all computers. An unnamed computer ignores
+targeted commands and accepts the original syntax. Use
+`blibs config unset device` to restore that behavior.
 
-CI runs `npm run check` and `npm run verify:clean-build` on Linux and Windows
-for every push and pull request.
+## Verify a change
 
-## App icon and packaging
+Use the [verification guide](.agents/skills/verification/e2e-testing/README.md)
+for the mock and live Muse workflows.
 
-`assets/icon.svg` is the icon source. It is flat and uses one accent color. The
-committed files below are generated from it:
+| Command | Check |
+| --- | --- |
+| `npm run check` | Build, lint, unit and relay tests |
+| `npm run e2e:built` | Mock Muse sync and delivery. Set `BLIBS_TEST_LIGHTPANDA=1` to check the Lightpanda handoff. |
+| `npm run perf:muse -- --help` | Opt-in live harness and reply memory benchmark on macOS. |
+| `npm run verify:clean-build` | Rebuild the CLI and service with the incremental cache |
+| `npm run test:specs` | Check the [relay model](tests/specs/README.md) with TLC |
 
-- `assets/icons/16.png` to `assets/icons/1024.png`
-- `assets/blibs.icns` for macOS
-- `public/favicon.svg` for the panel tab
-
-Run `npm run icons` on macOS after you change the source. The command uses
-`sips` and `iconutil`, so it needs no extra package. Linux and Windows use the
-committed files and do not run the command.
-
-At runtime `src/main/index.ts` sets the app name to `blibs`, builds the
-application menu and the About item with that name, sets the Dock icon from
-`assets/icons/1024.png`, and sets the window icon from `assets/icons/512.png`
-where the platform shows one.
-
-The repository has no packager, so the app runs from the checkout. To build an
-installer, add a packager and then:
-
-- Set the product name and the executable name to `blibs`.
-- Copy `assets/` into the app resources. The main process reads
-  `process.resourcesPath/assets` when `app.isPackaged` is true.
-- Set `assets/blibs.icns` as `CFBundleIconFile` on macOS.
-- Set the app id to `com.blibs.app`, to match `app.setAppUserModelId` on
-  Windows.
-
-## End-to-end tests
-
-`npm run e2e` builds the app and runs end-to-end checks. It uses temporary data
-and mock chats, so it needs no vendor account.
-
-The check needs a display. On Linux without `DISPLAY` or `WAYLAND_DISPLAY`, the
-check skips with a message; use `xvfb-run -a npm run e2e` on a headless machine.
-`npm test` does not run the e2e check.
-
-### Authenticated provider checks
-
-For each user-facing change, follow the
-[authenticated provider workflow](.agents/skills/verification/SKILL.md#authenticated-provider-checks)
-to test the changed path in the built app with the existing signed-in
-profile. The automated scripts below can send commands to a real account.
-Check their side effects before running them.
-
-### Live Muse relay check
-
-Run `BLIBS_LIVE_LOGIN=1 npm run e2e:live` with a signed-in Muse profile
-and OpenCode configured. The checks use the current Muse conversation.
-They verify the harness reply and exact bytes in `alpha/hello.txt` for a
-new and an existing project. The named-session check refreshes the `@blibs` introduction and checks two
-new sessions and a follow-up from the composer. The checks remove their
-temporary projects when done.
-
-Set `BLIBS_LIVE_PROFILE` to use a different signed-in profile. Set
-`BLIBS_LIVE_MODEL` to override the model. This check runs outside CI.
-
-Do not commit a profile, a screenshot of a signed-in session, or a credential.
-See the [project selection verification steps](.agents/skills/verification/e2e-testing/project-selection.md)
-for setup and expected results.
-
-## Troubleshooting
-
-| Symptom | Fix |
-|---|---|
-| `Cannot find module '…/build/main/index.js'` on `npm start` | You skipped the build — run `npm run build` first (`build/` is generated) |
-| `Electron failed to install correctly` | Use Node.js 24.x. If npm blocked the install script, run `npm install-scripts approve electron`, then `npm ci` again |
-| Weird behavior right after `npm start` | Make sure `ELECTRON_RUN_AS_NODE` is **not** exported in your shell (`unset` it and remove it from `~/.zshrc` — it makes Electron act as plain Node) |
-| Blibs: `Backend unreachable` pill | Backend didn't boot with the app — restart; check the terminal for `[blibs] proxy exited` |
-| `EADDRINUSE` on `:5174`/`:8787` in `npm test` | A previous app instance is still running — quit it first |
-| Send stuck on `Sending…` | Session not signed in or page still loading — use Agents, then Retry |
-| Harness run shows `harness exited with code 1` | Check the OpenCode model and account limits. Set another model with `POST /api/relay/projects` and `{"model":"provider/model"}`. |
-| Login lost after restart | Partitions persist per OS user; check you didn't clear app data |
+For development, install the Chromium test browser with
+`npm exec -- playwright-core install chromium`. On Linux, add
+`--with-deps` if the browser needs system packages.

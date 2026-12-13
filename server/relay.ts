@@ -1,11 +1,12 @@
+import { isHarnessReplyText } from '../shared/harness.js';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { HistoryMessage } from './history.js';
-import { DEFAULT_DISCOVERY_ROOT, DEFAULT_RELAY_MODEL } from './relay-defaults.js';
-import type { Harness, HarnessRun } from './harness/types.js';
+import { DEFAULT_DISCOVERY_ROOT } from './relay-defaults.js';
+import type { Harness, HarnessRun, HarnessStartOptions, PermissionMode } from './harness/types.js';
 import { extractMentionBody, isUserTurn, sanitizeReply, startsWithMention } from './harness/mention.js';
 import { stripVendorLabel } from '../shared/vendor-label.js';
 import { BLIBS_MENTION, isBlibsMention, isIntroMessage, introMessage } from './harness/intro.js';
@@ -16,13 +17,14 @@ import {
   CHOICES_HEADER,
   PROJECT_CHOICE_LIMIT,
   formatProjectList,
+  formatModelChoices,
   projectSelectionFormat,
   sessionCommands,
   unknownProjectNote,
   isChoicesMessage,
 } from './harness/project-reply.js';
 import type { ProjectChoice, ReplyOptions } from './harness/project-reply.js';
-import { harnessKind } from './harness/registry.js';
+import { HARNESS_KINDS, harnessKind } from './harness/registry.js';
 import {
   RELAY_PROCESSED_LIMIT,
   RELAY_SESSION_LIMIT,
@@ -74,7 +76,7 @@ export interface RelayConfig {
   harnessId: string;
   command: string;
   cwd: string;
-  /** Default harness model in provider/model form. Empty means the harness default. */
+  /** Default model for the configured harness. */
   model?: string;
   /** Directory whose immediate subfolders are the projects. */
   discoveryRoot: string;
@@ -86,6 +88,7 @@ export interface RelayStatus {
   harness: { id: string; command: string; cwd: string; model?: string };
   /** Harnesses supported by the configured provider. */
   harnesses: HarnessChoice[];
+  modelDefaults: Array<{ id: string; name: string; model?: string }>;
   discoveryRoot: string;
   projects: Array<{ name: string; token: string }>;
   pending: number;
@@ -101,6 +104,7 @@ export type ProjectCreation =
   | { kind: 'invalid' | 'conflict' | 'failed'; error: string };
 
 interface RelayItem {
+  harness: Harness;
   id: string;
   provider: string;
   threadId: string;
@@ -116,11 +120,13 @@ interface RelayWork {
   projectPath: string;
   session: SessionRequest;
   effort?: 'low' | 'medium' | 'high';
+  model?: string;
 }
 
 interface ActiveWork {
   item: RelayItem;
   startedAt: number;
+  catalog?: AbortController;
   run?: HarnessRun;
 }
 
@@ -131,6 +137,7 @@ interface PendingProjectTask {
 }
 
 export interface RelayServiceOptions {
+  deviceName?: () => string | undefined;
   config: RelayConfig;
   harness: Harness;
   stateDir: string;
@@ -177,7 +184,6 @@ export function buildRelayConfig(dataDir: string, overrides: Partial<RelayConfig
     provider: RELAY_PROVIDER,
     cwd: path.join(dataDir, 'harness'),
     ...overrides,
-    model: overrides.model ?? DEFAULT_RELAY_MODEL,
     discoveryRoot: overrides.discoveryRoot ?? envProjectsDir ?? DEFAULT_DISCOVERY_ROOT,
     harnessId: kind.id,
     command: overrides.command ?? (envCommand ? envCommand.slice(0, RELAY_COMMAND_LIMIT) : kind.defaultCommand),
@@ -187,13 +193,6 @@ export function buildRelayConfig(dataDir: string, overrides: Partial<RelayConfig
     cwd: canonicalDir(safeHarnessCwd(path.resolve(config.cwd), dataDir)),
     discoveryRoot: canonicalDir(projectsRoot(config.discoveryRoot)),
   };
-}
-
-export function newSessionId(): string {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-  let suffix = '';
-  for (let i = 0; i < 24; i++) suffix += alphabet[Math.floor(Math.random() * alphabet.length)];
-  return `ses_${suffix}`;
 }
 
 export function isTimeLabel(text: string): boolean {
@@ -232,9 +231,11 @@ export class InvalidProjectsFolder extends Error {}
 
 export class RelayService {
   private config: RelayConfig;
+  private permissions: Record<string, PermissionMode> = {};
+  private readonly deviceName: RelayServiceOptions['deviceName'];
   private readonly stateDir: string;
   private readonly stateFile: string;
-  private readonly harness: Harness;
+  private readonly harnessAdapters: Harness[];
   private readonly enqueueReply: (provider: string, text: string, threadId?: string) => void;
   private readonly announceReply: (provider: string, text: string, threadId?: string, triggerId?: string) => void;
   private readonly threadHasUser: (provider: string, threadId: string) => boolean;
@@ -250,9 +251,20 @@ export class RelayService {
 
   constructor(options: RelayServiceOptions) {
     this.config = options.config;
+    this.deviceName = options.deviceName;
     this.stateDir = options.stateDir;
     this.stateFile = path.join(options.stateDir, 'relay-state.json');
-    this.harness = options.harness;
+    this.harnessAdapters = [options.harness];
+    if (this.config.provider === RELAY_PROVIDER) {
+      for (const kind of HARNESS_KINDS) {
+        if (kind.id === options.harness.id) continue;
+        const command = kind.commandEnv ? process.env[kind.commandEnv]?.trim() : undefined;
+        this.harnessAdapters.push(kind.create({
+          command: command ? command.slice(0, RELAY_COMMAND_LIMIT) : kind.defaultCommand,
+          cwd: this.config.cwd,
+        }));
+      }
+    }
     this.enqueueReply = options.enqueue;
     this.announceReply = options.announce ?? (() => {});
     this.threadHasUser = options.threadHasUser ?? (() => false);
@@ -269,13 +281,12 @@ export class RelayService {
           sessions: {},
           namedSessions: [],
           discoveryRoot: canonicalDir(options.config.discoveryRoot),
-          model: options.config.model,
+          modelDefaults: options.config.model ? { [options.config.harnessId]: options.config.model } : {},
           harnesses: [],
           runs: 0,
           lastRun: null,
         };
     if (loaded) this.config = { ...this.config, discoveryRoot: loaded.discoveryRoot };
-    if (loaded?.model) this.config = { ...this.config, model: loaded.model };
     this.knownThreads = new Set([...(options.knownThreads ?? []), ...this.state.threads].slice(-RELAY_THREAD_LIMIT));
     this.state.threads = [...this.knownThreads];
     this.interruptLastRun('interrupted by restart');
@@ -289,6 +300,14 @@ export class RelayService {
     const root = typeof raw.discoveryRoot === 'string' && raw.discoveryRoot.trim()
       ? raw.discoveryRoot
       : this.config.discoveryRoot;
+    const modelDefaults: RelayState['modelDefaults'] = {};
+    for (const { id } of HARNESS_KINDS) {
+      // Older builds stored their built-in OpenCode model as if it were a user setting.
+      const legacy = id === 'opencode' && raw.model !== 'opencode-go/beam-free' ? raw.model : undefined;
+      const configured = id === this.config.harnessId ? this.config.model : undefined;
+      const model = parseModel(raw.modelDefaults ? raw.modelDefaults[id] : legacy ?? configured);
+      if (model) modelDefaults[id] = model;
+    }
     return {
       version: RELAY_STATE_VERSION,
       watermark: typeof raw.watermark === 'number' && Number.isFinite(raw.watermark) ? raw.watermark : Date.now(),
@@ -297,7 +316,7 @@ export class RelayService {
       sessions: parseSessions(raw.sessions),
       namedSessions: parseNamedSessions(raw.namedSessions),
       discoveryRoot: canonicalDir(projectsRoot(root)),
-      model: parseModel(raw.model),
+      modelDefaults,
       harnesses: parseHarnesses(raw.harnesses),
       runs: typeof raw.runs === 'number' && raw.runs >= 0 ? raw.runs : 0,
       lastRun: parseRelayRun(raw.lastRun),
@@ -354,7 +373,7 @@ export class RelayService {
     if (threads.length > RELAY_THREAD_LIMIT) {
       const oldest = threads[0];
       this.knownThreads.delete(oldest);
-      this.pendingProjectTasks.delete(oldest);
+      this.clearPendingChoices(oldest);
       const prefix = sessionKeyPrefix(oldest);
       for (const key of Object.keys(this.state.sessions)) {
         if (key.startsWith(prefix)) delete this.state.sessions[key];
@@ -363,65 +382,67 @@ export class RelayService {
     this.state.threads = [...this.knownThreads].slice(-RELAY_THREAD_LIMIT);
   }
 
-  private storedSession(threadId: string, projectPath: string): string | undefined {
-    return this.state.sessions[sessionKey(threadId, projectPath)];
-  }
-
-  private sessionsFor(threadId: string, projectPath: string): NamedSession[] {
-    const scope = sessionKey(threadId, projectPath);
-    const named = this.state.namedSessions.filter((session) => session.scope === scope);
-    const id = this.storedSession(threadId, projectPath);
+  private sessionsFor(item: RelayItem, projectPath: string): NamedSession[] {
+    const scope = sessionKey(item.threadId, projectPath);
+    const named = this.state.namedSessions.filter((session) =>
+      session.scope === scope && (session.harnessId ?? 'opencode') === item.harness.id);
+    const id = item.harness.id === 'opencode' ? this.state.sessions[scope] : undefined;
     return id ? [{ scope, id, name: 'Default' }, ...named] : named;
   }
 
-  private sessionList(sessions: NamedSession[], note: string, token: string): string {
+  private sessionList(item: RelayItem, sessions: NamedSession[], note: string, token: string): string {
     return [
       CHOICES_HEADER, '', note, ...sessions.map(({ name }) => `- ${name}`), '',
-      ...sessionCommands(this.harness.mention, `$${token}`),
+      ...sessionCommands(item.harness.mention, `$${token}`),
     ].join('\n');
   }
 
   private showSessions(item: RelayItem, project: ProjectChoice, startedAt: number): void {
-    const sessions = this.sessionsFor(item.threadId, project.path);
+    const sessions = this.sessionsFor(item, project.path);
     const note = sessions.length ? `Sessions for $${project.token}:` : `No sessions for $${project.token} in this chat.`;
-    this.finishChoices(item, this.sessionList(sessions, note, project.token), startedAt);
+    this.finishChoices(item, this.sessionList(item, sessions, note, project.token), startedAt);
   }
 
-  /** Resolve the session when the project is ready to run the task. */
-  private resolveSession(work: RelayWork, token: string): string | undefined {
+  /** Resolve a saved session or prepare to save the ID the harness creates. */
+  private resolveSession(work: RelayWork, token: string): Pick<HarnessStartOptions, 'sessionId' | 'onSessionCreated'> | undefined {
     const { item, projectPath, session } = work;
-    const sessions = this.sessionsFor(item.threadId, projectPath);
+    const sessions = this.sessionsFor(item, projectPath);
     if (session?.kind === 'new') {
       if (sessions.some(({ name }) => name.toLowerCase() === session.name.toLowerCase())
-        || session.name.toLowerCase() === 'default') {
-        this.finishChoices(item, this.sessionList(sessions, 'Choose a different session name.', token), Date.now());
+        || (item.harness.id === 'opencode' && session.name.toLowerCase() === 'default')) {
+        this.finishChoices(item, this.sessionList(item, sessions, 'Choose a different session name.', token), Date.now());
         return;
       }
       if (sessions.length >= PROJECT_SESSION_LIMIT || this.state.namedSessions.length >= RELAY_SESSION_LIMIT) {
-        this.finishChoices(item, this.sessionList(sessions, 'The session limit has been reached.', token), Date.now());
+        this.finishChoices(item, this.sessionList(item, sessions, 'The session limit has been reached.', token), Date.now());
         return;
       }
-      const id = newSessionId();
-      this.state.namedSessions.push({ scope: sessionKey(item.threadId, projectPath), id, name: session.name });
-      try {
-        this.writeState(this.state);
-      } catch (error) {
-        this.state.namedSessions.pop();
-        throw error;
-      }
-      this.announceSession(item, session.name, token);
-      return id;
+      return { onSessionCreated: (id) => {
+        if (this.closed) return;
+        if (this.state.namedSessions.length >= RELAY_SESSION_LIMIT) throw new Error('The session limit has been reached.');
+        if (this.state.namedSessions.some((entry) => entry.id === id) || Object.values(this.state.sessions).includes(id)) {
+          throw new Error('The harness returned an existing session ID.');
+        }
+        const named = {
+          scope: sessionKey(item.threadId, projectPath), id, name: session.name,
+          ...(item.harness.id === 'opencode' ? {} : { harnessId: item.harness.id }),
+        };
+        const namedSessions = [...this.state.namedSessions, named];
+        this.writeState({ ...this.state, namedSessions });
+        this.state.namedSessions = namedSessions;
+        this.announceSession(item, session.name, token);
+      } };
     }
     // Keep ID selectors valid for commands sent before session names were shown.
     const selected = sessions.find(({ name }) => name.toLowerCase() === session.selector.toLowerCase())
       ?? sessions.find(({ id }) => id === session.selector);
     if (!selected) {
       const note = 'That session is unavailable for this chat and project.';
-      this.finishChoices(item, this.sessionList(sessions, note, token), Date.now());
+      this.finishChoices(item, this.sessionList(item, sessions, note, token), Date.now());
       return;
     }
     this.announceSession(item, selected.name, token);
-    return selected.id;
+    return { sessionId: selected.id };
   }
 
   private announceSession(item: RelayItem, name: string, token: string): void {
@@ -429,26 +450,34 @@ export class RelayService {
     if (!this.tellChoices(item, text)) throw new Error('Could not queue the session notice.');
   }
 
-  private choiceOptions(): ReplyOptions {
+  private choiceOptions(item: RelayItem): ReplyOptions {
     return {
-      mention: this.harness.mention,
+      mention: item.harness.mention,
       root: this.config.discoveryRoot,
     };
   }
 
-  private harnessEnabled(): boolean {
-    return this.state.harnesses.find((choice) => choice.id === this.config.harnessId)?.enabled ?? true;
+  private harnessEnabled(id: string): boolean {
+    return this.state.harnesses.find((choice) => choice.id === id)?.enabled ?? true;
   }
 
   harnesses(): HarnessChoice[] {
-    const kind = harnessKind(this.config.harnessId);
-    return [{ id: kind.id, name: kind.name, enabled: this.config.enabled && this.harnessEnabled() }];
+    return this.harnessAdapters.map(({ id }) => ({
+      id, name: harnessKind(id).name, enabled: this.config.enabled && this.harnessEnabled(id),
+    }));
+  }
+
+  updatePermissions(permissions: Record<string, PermissionMode>): void {
+    this.permissions = { ...permissions };
   }
 
   updateHarnesses(reported: HarnessChoice[]): RelayStatus {
-    const choice = reported.find((choice) => choice.id === this.config.harnessId);
-    if (!choice) return this.status();
-    const harnesses = [{ ...choice, name: harnessKind(this.config.harnessId).name }];
+    const updates = this.harnesses().flatMap(({ id, name }) => {
+      const choice = reported.find((entry) => entry.id === id);
+      return choice ? [{ id, name, enabled: choice.enabled }] : [];
+    });
+    if (!updates.length) return this.status();
+    const harnesses = this.state.harnesses.filter((choice) => !updates.some(({ id }) => id === choice.id)).concat(updates);
     this.writeState({ ...this.state, harnesses });
     this.state.harnesses = harnesses;
     return this.status();
@@ -456,7 +485,7 @@ export class RelayService {
 
   /** Record and send one introduction reply. It is not a harness run. */
   private announceIntro(message: HistoryMessage): void {
-    const text = introMessage(this.harnesses());
+    const text = introMessage(this.harnesses(), this.deviceName?.());
     // sanitizeReply would strip the example tag from the suggested first task.
     this.tellProvider(message, text, false);
     try {
@@ -465,7 +494,7 @@ export class RelayService {
   }
 
   /** Change the projects directory and the harness model. Omit a field to keep it. */
-  updateProjects(discoveryRoot?: string, model?: string | null): RelayStatus {
+  updateProjects(discoveryRoot?: string, model?: string | null, harnessId = this.config.harnessId): RelayStatus {
     let resolved = this.state.discoveryRoot;
     if (discoveryRoot !== undefined) {
       try {
@@ -477,12 +506,14 @@ export class RelayService {
         throw new InvalidProjectsFolder('Could not save the projects folder. Enter a path to an accessible directory.');
       }
     }
-    const nextModel = model === undefined ? this.state.model : model ?? DEFAULT_RELAY_MODEL;
-    this.writeState({ ...this.state, discoveryRoot: resolved, model: nextModel });
+    const modelDefaults = { ...this.state.modelDefaults };
+    if (model === null) delete modelDefaults[harnessId];
+    else if (model !== undefined) modelDefaults[harnessId] = model;
+    this.writeState({ ...this.state, discoveryRoot: resolved, modelDefaults });
     if (resolved !== this.state.discoveryRoot) this.pendingProjectTasks.clear();
     this.state.discoveryRoot = resolved;
-    this.state.model = nextModel;
-    this.config = { ...this.config, discoveryRoot: resolved, model: nextModel };
+    this.state.modelDefaults = modelDefaults;
+    this.config = { ...this.config, discoveryRoot: resolved };
     return this.status();
   }
 
@@ -530,7 +561,7 @@ export class RelayService {
     sanitize = true,
   ): boolean {
     try {
-      const body = sanitize ? sanitizeReply(text, this.harness.mention) : text;
+      const body = sanitize ? this.harnessAdapters.reduce((reply, harness) => sanitizeReply(reply, harness.mention), text) : text;
       this.enqueueReply(target.provider, body, target.threadId);
       return true;
     } catch {
@@ -592,15 +623,20 @@ export class RelayService {
 
   /** The introduction answers a user turn or a leading assistant tag. */
   private isBlibsTrigger(message: HistoryMessage): boolean {
-    return isBlibsMention(message.text)
+    return !isHarnessReplyText(stripVendorLabel(message.text)) && isBlibsMention(message.text)
       && (startsWithMention(message.text, BLIBS_MENTION) || message.role === 'user' || isUserTurn(message.text));
   }
 
-  /** Only the provider assistant can send a harness tag. A user tag is ignored. */
-  private isHarnessTrigger(message: HistoryMessage): boolean {
-    return message.role !== 'user'
-      && !isUserTurn(message.text)
-      && startsWithMention(message.text, this.harness.mention);
+  /** Only the provider assistant can start a harness request. */
+  private taggedHarness(message: HistoryMessage): Harness | undefined {
+    if (message.role === 'user' || isUserTurn(message.text)) return undefined;
+    return this.harnessAdapters.find(({ mention }) => startsWithMention(message.text, mention));
+  }
+
+  private clearPendingChoices(threadId: string): void {
+    for (const { id } of this.harnessAdapters) {
+      this.pendingProjectTasks.delete(sessionKeyPrefix(threadId) + id);
+    }
   }
 
   /** True when the body only asks for the project list. That reply never starts work. */
@@ -608,22 +644,24 @@ export class RelayService {
     return body.trim() === '';
   }
 
-  private canDispatch(target: { provider: string; threadId: string }): boolean {
-    if (this.harnessEnabled()) return true;
-    const name = harnessKind(this.config.harnessId).name;
+  private canDispatch(target: { provider: string; threadId: string; harness: Harness }): boolean {
+    if (this.harnessEnabled(target.harness.id)) return true;
+    const name = harnessKind(target.harness.id).name;
     this.tellProvider(target, `The ${name} harness is disabled. Turn it on in Connections.`);
     return false;
   }
 
-  private queueItem(message: HistoryMessage, body: string): boolean {
-    if (!this.canDispatch(message)) return false;
+  private queueItem(message: HistoryMessage, harness: Harness, body: string): boolean {
+    if (!this.canDispatch({ ...message, harness })) return false;
     if (this.queue.length + this.workQueue.length >= RELAY_QUEUE_LIMIT) {
       this.log('skipped', message.id, { reason: 'queue-full' });
       const now = Date.now();
       this.state.lastRun = { state: 'skipped', messageId: message.id, startedAt: now, endedAt: now, error: 'relay queue is full; message dropped' };
+      this.tellFailure({ ...message, harness, body }, 'Blibs is busy. Send the task again after a current run finishes.');
       return false;
     }
     this.queue.push({
+      harness,
       id: message.id,
       provider: message.provider,
       threadId: message.threadId,
@@ -658,11 +696,12 @@ export class RelayService {
             this.announceIntro(row);
           }
           // A bare list request is safe to answer on the baseline batch.
-          const body = extractMentionBody(row.text, this.harness.mention);
-          if (body === null || !this.isHarnessTrigger(row)) continue;
+          const harness = this.taggedHarness(row);
+          if (!harness) continue;
+          const body = extractMentionBody(row.text, harness.mention) ?? '';
           if (!this.isListBody(body)) {
             this.log('skipped', row.id, { reason: 'conversation-baseline' });
-          } else if (this.queueItem(row, body)) {
+          } else if (this.queueItem(row, harness, body)) {
             queued = true;
           }
         }
@@ -679,10 +718,10 @@ export class RelayService {
           const lastQueued = this.queue.findLast((item) => item.threadId === threadId);
           if (lastQueued?.body === null) continue;
           if (lastQueued) {
-            this.queue.push({ id: message.id, provider: message.provider, threadId, body: null });
+            this.queue.push({ id: message.id, provider: message.provider, threadId, harness: lastQueued.harness, body: null });
             queued = true;
           } else {
-            this.pendingProjectTasks.delete(threadId);
+            this.clearPendingChoices(threadId);
           }
           continue;
         }
@@ -695,12 +734,9 @@ export class RelayService {
           }
           continue;
         }
-        const body = extractMentionBody(message.text, this.harness.mention);
-        if (body === null) continue;
-        if (!this.isHarnessTrigger(message)) {
-          this.log('skipped', message.id, { reason: 'not-an-assistant-trigger' });
-          continue;
-        }
+        const harness = this.taggedHarness(message);
+        if (!harness) continue;
+        const body = extractMentionBody(message.text, harness.mention) ?? '';
         if (!this.accepts(message)) {
           const reason = this.state.processed.includes(message.id) ? 'already-processed'
             : message.ts < this.state.watermark ? 'before-watermark' : 'ineligible-message';
@@ -713,9 +749,9 @@ export class RelayService {
         changed = true;
         // Preserve the full name so invalid characters are rejected.
         const request = /^\/new-project(?:\s|$)/i.test(body)
-          ? stripVendorLabel(message.text).slice(this.harness.mention.length).trim()
+          ? stripVendorLabel(message.text).slice(harness.mention.length).trim()
           : body;
-        if (this.queueItem(message, request)) queued = true;
+        if (this.queueItem(message, harness, request)) queued = true;
       }
     }
     if (changed) this.save();
@@ -746,28 +782,9 @@ export class RelayService {
       if (index === -1) return;
       const [queued] = this.workQueue.splice(index, 1);
       const { item, projectPath } = queued;
-      let sessionId: string | undefined;
-      try {
-        if (!this.canDispatch(item)) continue;
-        if (path.dirname(projectPath) !== this.config.discoveryRoot
-          || !fs.lstatSync(projectPath, { throwIfNoEntry: false })?.isDirectory()) {
-          const error = 'The selected project is no longer available. Send a new task.';
-          this.tellFailure(item, error);
-          this.finishRun(item.id, Date.now(), false, error);
-          continue;
-        }
-        const token = buildProjectChoices(listProjects(this.config.discoveryRoot))
-          .find((choice) => choice.path === projectPath)?.token;
-        if (!token) throw new Error('Could not find project ID.');
-        sessionId = this.resolveSession(queued, token);
-        if (!sessionId) continue;
-      } catch {
-        this.failDispatch(item);
-        continue;
-      }
       const work = { item, startedAt: Date.now() };
       this.active.set(projectPath, work);
-      void this.runWork(work, queued, sessionId).catch(() => {
+      void this.startWork(queued, work).catch(() => {
         if (!this.closed) this.failDispatch(item);
       }).finally(() => {
         this.active.delete(projectPath);
@@ -776,14 +793,57 @@ export class RelayService {
     }
   }
 
+  private async startWork(queued: RelayWork, work: ActiveWork): Promise<void> {
+    const { item, task, projectPath, model } = queued;
+    if (!this.canDispatch(item) || !this.projectAvailable(work, projectPath)) return;
+    if (model && item.harness.listModels) {
+      const catalog = new AbortController();
+      work.catalog = catalog;
+      const models = await item.harness.listModels(projectPath, catalog.signal);
+      work.catalog = undefined;
+      if (this.closed || !this.canDispatch(item) || !this.projectAvailable(work, projectPath)) return;
+      if (models && !models.includes(item.harness.id === 'opencode' ? model.split('#', 1)[0] : model)) {
+        return this.finishChoices(item, formatModelChoices(model, models), work.startedAt);
+      }
+    }
+    const token = buildProjectChoices(listProjects(this.config.discoveryRoot))
+      .find((choice) => choice.path === projectPath)?.token;
+    if (!token) throw new Error('Could not find project ID.');
+    let runModel = model ?? this.state.modelDefaults[item.harness.id];
+    if (item.harness.id === 'opencode') {
+      const base = (runModel ?? item.harness.commandModel)?.split('#', 1)[0];
+      if (queued.effort && !base) {
+        return this.finishChoices(item, `${CHOICES_HEADER}\n\nUse --model provider/model before --effort or set an OpenCode model in blibs.`, work.startedAt);
+      }
+      runModel = queued.effort ? `${base}#${queued.effort}` : base;
+    }
+    const session = this.resolveSession(queued, token);
+    if (session) {
+      await this.runWork(work, task, {
+        ...session, cwd: projectPath, permissions: this.permissions[item.harness.id],
+        model: runModel,
+      });
+    }
+  }
+
+  private projectAvailable({ item, startedAt }: ActiveWork, projectPath: string): boolean {
+    if (path.dirname(projectPath) === this.config.discoveryRoot
+      && fs.lstatSync(projectPath, { throwIfNoEntry: false })?.isDirectory()) return true;
+    const error = 'The selected project is no longer available. Send a new task.';
+    this.tellFailure(item, error);
+    this.finishRun(item.id, startedAt, false, error);
+    return false;
+  }
+
   /** Resolve a task or a selection against the current project list. */
   private runOne(item: RelayItem): void {
     if (item.body === null) {
-      this.pendingProjectTasks.delete(item.threadId);
+      this.clearPendingChoices(item.threadId);
       return;
     }
     if (this.closed || !this.canDispatch(item)) return;
-    const pending = this.pendingProjectTasks.get(item.threadId);
+    const pendingKey = sessionKeyPrefix(item.threadId) + item.harness.id;
+    const pending = this.pendingProjectTasks.get(pendingKey);
     if (pending?.body === item.body) return;
     const startedAt = Date.now();
     const body = item.body.trim();
@@ -791,7 +851,7 @@ export class RelayService {
     const action = command.toLowerCase();
     if (action === '/new-project') {
       const result = this.createProject(body.slice(command.length).trim());
-      const mention = this.harness.mention;
+      const mention = item.harness.mention;
       const note = result.kind === 'created'
         ? `Project created. Project ID: $${result.token}.` + (pending
           ? ` Reply with ${projectSelectionFormat(mention, pending.id, `$${result.token}`)} to see its sessions.`
@@ -801,34 +861,43 @@ export class RelayService {
     }
     const allChoices = buildProjectChoices(listProjects(this.config.discoveryRoot));
     const choices = allChoices.slice(0, PROJECT_CHOICE_LIMIT);
-    const options = { ...this.choiceOptions(), total: allChoices.length };
+    const options = { ...this.choiceOptions(item), total: allChoices.length };
     if (['/sessions', '/new', '/resume'].includes(action)) {
       const project = first;
       const value = second;
       const choice = allChoices.find(({ token }) => `$${token}` === project?.toLowerCase());
-      const task = body.match(/^\S+\s+\S+\s+\S+\s+([\s\S]+)$/)?.[1];
+      let task = body.match(/^\S+\s+\S+\s+\S+\s+([\s\S]+)$/)?.[1];
       if (!choice) {
         return this.finishChoices(item, formatProjectList(choices, { ...options, note: 'Use an available project ID.' }), startedAt);
       }
       if (action === '/sessions' && !value) return this.showSessions(item, choice, startedAt);
       if (extra && task && (action === '/resume' || (action === '/new' && SESSION_NAME.test(value)))) {
-        const session: SessionRequest = action === '/resume' ? { kind: 'resume', selector: value } : { kind: 'new', name: value };
+        let model: string | undefined;
+        if (/^--model(?:\s|=|$)/.test(task)) {
+          const override = /^--model\s+(\S+)\s+([\s\S]+)$/.exec(task);
+          model = parseModel(override?.[1]);
+          if (!override || !model) {
+            return this.finishChoices(item, `${CHOICES_HEADER}\n\nUse --model <model-id> followed by the full task.`, startedAt);
+          }
+          task = override[2];
+        }
         let effort: RelayWork['effort'];
-        let prompt = task;
-        if (/^--effort(?:\s|=|$)/i.test(task)) {
+        if (item.harness.id === 'opencode' && /^--effort(?:\s|=|$)/i.test(task)) {
           const match = /^--effort(?:\s+|=)(\S+)\s+([\s\S]+)$/i.exec(task);
           const level = match?.[1].toLowerCase();
-          if (!match || (level !== 'default' && level !== 'low' && level !== 'medium' && level !== 'high') || /^--effort(?:\s|=|$)/i.test(match[2])) {
-            return this.finishChoices(item, `${CHOICES_HEADER}\n\nUse --effort default, low, medium, or high once before the task. Include the full task.`, startedAt);
+          if (!match || (level !== 'default' && level !== 'low' && level !== 'medium' && level !== 'high')
+            || /^--(?:effort|model)(?:\s|=|$)/i.test(match[2])) {
+            return this.finishChoices(item, `${CHOICES_HEADER}\n\nUse --effort default, low, medium, or high once after any --model option. Include the full task.`, startedAt);
           }
           if (level !== 'default') effort = level;
-          prompt = match[2];
+          task = match[2];
         }
-        this.pendingProjectTasks.delete(item.threadId);
-        this.workQueue.push({ item, task: prompt, effort, projectPath: choice.path, session });
+        const session: SessionRequest = action === '/resume' ? { kind: 'resume', selector: value } : { kind: 'new', name: value };
+        this.pendingProjectTasks.delete(pendingKey);
+        this.workQueue.push({ item, task, projectPath: choice.path, session, model, effort });
         return;
       }
-      return this.finishChoices(item, [CHOICES_HEADER, '', ...sessionCommands(this.harness.mention)].join('\n'), startedAt);
+      return this.finishChoices(item, [CHOICES_HEADER, '', ...sessionCommands(item.harness.mention)].join('\n'), startedAt);
     }
     if (action === '/select') {
       const requestId = first;
@@ -842,12 +911,12 @@ export class RelayService {
       const selected = !extra && pending.choices.find((choice) => `$${choice.token}` === token?.toLowerCase());
       const current = selected && allChoices.find((choice) => choice.path === selected.path);
       if (current) {
-        this.pendingProjectTasks.delete(item.threadId);
+        this.pendingProjectTasks.delete(pendingKey);
         return this.showSessions(item, current, startedAt);
       }
       const available = pending.choices.filter((choice) => allChoices.some((current) => current.path === choice.path));
       return this.finishChoices(item, formatProjectList(available.slice(0, PROJECT_CHOICE_LIMIT), {
-        ...this.choiceOptions(),
+        ...this.choiceOptions(item),
         total: available.length,
         requestId: pending.id,
         note: 'Choose an available project ID from this request, or send a new task.',
@@ -858,7 +927,7 @@ export class RelayService {
     this.log('project-match', item.id, { result: match.kind, projectCount: allChoices.length });
 
     if (match.kind === 'project') {
-      this.pendingProjectTasks.delete(item.threadId);
+      this.pendingProjectTasks.delete(pendingKey);
       return this.showSessions(item, match.choice, startedAt);
     }
 
@@ -868,30 +937,24 @@ export class RelayService {
     const id = task ? randomBytes(6).toString('hex') : undefined;
     const sent = this.tellChoices(item, formatProjectList(choices, { ...options, note, requestId: id }));
     if (sent && task) {
-      this.pendingProjectTasks.delete(item.threadId);
+      this.pendingProjectTasks.delete(pendingKey);
       if (id && this.knownThreads.has(item.threadId)) {
-        this.pendingProjectTasks.set(item.threadId, { id, body: item.body, choices });
+        this.pendingProjectTasks.set(pendingKey, { id, body: item.body, choices });
       }
     }
     this.finishRun(item.id, startedAt, sent, sent ? undefined : 'outbox write failed');
   }
 
-  private async runWork(work: ActiveWork, { task, projectPath, effort }: RelayWork, sessionId: string): Promise<void> {
+  private async runWork(work: ActiveWork, task: string, options: HarnessStartOptions): Promise<void> {
     const { item, startedAt } = work;
     this.state.lastRun = { state: 'running', messageId: item.id, startedAt };
     this.save();
 
-    const [baseModel] = (this.config.model ?? DEFAULT_RELAY_MODEL).split('#');
-    const model = effort ? `${baseModel}#${effort}` : baseModel;
     this.log('harness-start', item.id, {
-      harness: this.config.harnessId,
-      model,
+      harness: item.harness.id,
+      model: options.model ?? 'default',
     });
-    const run = this.harness.start(buildPrompt(task), {
-      sessionId,
-      cwd: projectPath,
-      model,
-    });
+    const run = item.harness.start(buildPrompt(task), options);
     work.run = run;
     let ok = false;
     let error: string | undefined;
@@ -905,8 +968,8 @@ export class RelayService {
         ...result.diagnostics,
       });
       if (result.ok) {
-        const reply = harnessMessage(result.reply, harnessKind(this.config.harnessId).name);
-        ok = reply ? this.tellProvider(item, reply) : false;
+        const reply = harnessMessage(result.reply, harnessKind(item.harness.id).name);
+        ok = reply ? this.tellProvider(item, reply, false) : false;
         if (!ok) error = 'outbox write failed';
       }
     } catch (e) {
@@ -916,7 +979,7 @@ export class RelayService {
     if (!ok) {
       this.tellFailure(
         item,
-        `The ${harnessKind(this.config.harnessId).name} harness failed: ${error ?? 'unknown error'}`,
+        `The ${harnessKind(item.harness.id).name} harness failed: ${error ?? 'unknown error'}`,
       );
     }
     this.finishRun(item.id, startedAt, ok, ok ? undefined : (error ?? 'harness failed'));
@@ -934,6 +997,7 @@ export class RelayService {
   }
 
   status(): RelayStatus {
+    const model = this.state.modelDefaults[this.config.harnessId];
     return {
       enabled: this.config.enabled,
       provider: this.config.provider,
@@ -941,8 +1005,9 @@ export class RelayService {
         id: this.config.harnessId,
         command: this.config.command,
         cwd: this.config.cwd,
-        ...(this.config.model ? { model: this.config.model } : {}),
+        ...(model ? { model } : {}),
       },
+      modelDefaults: HARNESS_KINDS.map(({ id, name }) => ({ id, name, model: this.state.modelDefaults[id] })),
       harnesses: this.harnesses(),
       discoveryRoot: this.state.discoveryRoot,
       projects: buildProjectChoices(listProjects(this.config.discoveryRoot)).map(({ path: projectPath, token }) => ({
@@ -963,8 +1028,10 @@ export class RelayService {
     this.closed = true;
     this.queue.length = 0;
     this.workQueue.length = 0;
-    for (const { item, startedAt, run } of this.active.values()) {
-      run?.kill();
+    for (const { item, startedAt, catalog, run } of this.active.values()) {
+      catalog?.abort();
+      if (!run) continue;
+      run.kill();
       this.log('harness-interrupted', item.id, { elapsedMs: Date.now() - startedAt });
       this.state.lastRun = { state: 'running', messageId: item.id, startedAt };
     }
