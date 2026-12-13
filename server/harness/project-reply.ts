@@ -91,7 +91,7 @@ export function sessionCommands(mention: string, project = '$<project>'): string
   return [
     `For a separate task, start a clean session with ${mention} /new ${project} <name> <task>. Use one name with letters, numbers, underscores, or hyphens. Start with a letter or number.`,
     `If you need the available names, list sessions with ${mention} /sessions ${project}.`,
-    `For a follow-up, use the session name from the conversation. Send ${mention} /resume ${project} <name> <task> with the full task.`,
+    `For a follow-up, use the session name from the conversation. Send ${mention} /resume ${project} <name> <task> with only the new request or feedback.`,
     'If blibs lists model IDs, choose an exact ID from the list and resend the full command and task.',
     'If the user requests a model, put --model <model-id> after the session name and before the task. Use provider/model for OpenCode and a Codex model ID for Codex. Omit the option to use the configured default.',
   ];

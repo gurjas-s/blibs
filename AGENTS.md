@@ -28,6 +28,19 @@ Read [README.md](README.md) before making changes.
 - Keep `--force` in the TypeScript build so it regenerates missing output
   with the incremental cache present.
 
+## Live verification
+
+Test user-facing changes in signed-in Muse with the build from your
+worktree. For a harness change, send a task through Muse to the real
+affected harness. Check the project output and the reply in Muse. Mock
+tests alone do not complete this check. Report any blocked step.
+
+On the agent Mac, use `blibs-agent` from the current checkout. If sign-in
+expires, agents may use the dedicated account in the ignored `.env` and
+retrieve its login code from Proton Mail. Follow the
+[live check](.agents/skills/verification/e2e-testing/README.md#authenticated-muse-check).
+Keep secrets out of prompts, command arguments, logs, and artifacts.
+
 ## Skills
 
 Follow the [validate skill](.agents/skills/validate/SKILL.md) before handing
