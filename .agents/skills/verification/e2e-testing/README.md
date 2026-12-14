@@ -19,25 +19,49 @@ chat receives its reply while the side-chat list stays on its loading screen.
 
 ## Authenticated Muse check
 
-Install Chrome or Edge for the live check. Use a dedicated signed-in test
-account and an isolated directory. Use
-`BLIBS_HOME` on each CLI command. Run `npm run setup -- --no-start` and
-sign in. Use a temporary projects directory and leave harnesses disabled for
-a chat-only check.
+Use the [authenticated provider workflow](../SKILL.md#authenticated-provider-checks).
+Run `npm run build` in the worktree under test. On the agent Mac,
+`blibs-agent` runs that checkout's built CLI with the shared test profile
+in `~/Library/Application Support/blibs-agents`. The profile keeps sign-in,
+settings, and history across builds. Restart your worker after each build.
+Check `blibs-agent status` first. If another agent owns the worker, wait
+for it to finish. Do not stop another agent's process.
 
-1. Close the setup window and run `npm start`. Wait for `blibs status` to
-   report `ready`. In a checkout, run `node build/src/service/cli.js status`.
-2. Open Muse in another browser session or on a phone. Send `@blibs` with a
-   unique suffix in a test conversation.
-3. Check that the introduction appears once in that conversation. Check
-   that the outbox record has status `sent` and one attempt.
-4. Restart the service. Check that it returns to `ready` without signing
-   in again and leaves the reply count unchanged.
+If sign-in expires, run `blibs-agent login`. Agents may read `EMAIL_MUSE`,
+`PASSWORD_MUSE`, and `PROTON_URL` from the ignored local `.env`. If the
+worktree lacks this file, check the main checkout. Use the dedicated
+account for Muse and an isolated browser for Proton Mail. Enter the latest
+Muse login code in Muse. Close the mail session. Read values in memory.
+Never print the file, pass secrets as command arguments, or capture the
+login screens. Do not reset the password or change account settings.
 
-Use the [relay tests](../../../../tests/relay.test.ts) for named sessions and
-the project, model, and harness selection cases. Use an isolated project
-if you test with an actual harness. Do not capture real chats or credentials
-in screenshots, logs, or committed files.
+On other machines, set `BLIBS_HOME` to a dedicated test directory, install
+Chrome or Edge, and run `npm run setup -- --no-start`. Use
+`node build/src/service/cli.js` in place of `blibs-agent`.
+
+1. Check `blibs-agent config show`. Use an isolated project. For harness
+   changes, enable the real affected CLI with restricted permissions.
+   Remove test command overrides from the worker environment. For example,
+   unset `BLIBS_CODEX_COMMAND` and check `codex login status` for Codex.
+2. Run `blibs-agent run`. Wait for `blibs-agent status` to report `ready`.
+   In a new Muse side chat, send `/device agentcheck @blibs` with a unique
+   suffix. Use the configured device name. Omit the prefix for an unnamed
+   device. Check that the introduction appears once.
+3. For a harness change, put a unique test value in a project file. Ask
+   Muse to use the harness to copy the file and report its contents.
+   Keep the value out of the request. Check the command Muse sends,
+   compare both files, and confirm the value appears in the same chat.
+   For delegation changes, check that Muse preserves the request and
+   adds no implementation steps. Exercise the affected follow-up paths.
+4. Check `blibs-agent replies` for one attempt and a sent status per reply.
+   Restart your worker. Check that it returns to `ready` without another
+   sign-in and that the reply count stays the same. Stop your worker and
+   restore the prior settings. Remove only your test files.
+
+Report which real components ran, the observed result, and any blocked
+steps. Keep private chats and credentials out of evidence. The
+[relay tests](../../../../tests/relay.test.ts) and mock browser tests
+supplement the live check.
 
 ## Check harness permissions
 
@@ -139,10 +163,24 @@ the peak of each run.
 npm run perf:muse -- --sync --stress 8
 ```
 
-## Check OpenCode effort
+## Check effort on each harness
 
-Run `npm run check`. The OpenCode effort tests in the [relay suite](../../../../tests/relay.test.ts)
-use a saved model of `provider/model#medium`. For both `/new` and `/resume`,
-check that omitted effort and `--effort default` pass `provider/model`.
-Low, medium, and high must replace the suffix for one task. Check that
-invalid or repeated options start no session.
+Run `npm run check`. The [relay tests](../../../../tests/relay.test.ts) use
+fake commands. Check omitted effort, `--effort default`, low, medium, and
+high on both `/new` and `/resume`. Resume each session with a different
+level. Check that the session ID stays the same and the prompt excludes
+the option. Invalid and repeated levels must start no task.
+
+- OpenCode removes the saved `#medium` suffix for default effort and
+  replaces it for an override.
+- Codex uses `model_reasoning_effort` for overrides. Check that a local
+  preference does not replace the default from the model catalog.
+- Claude Code uses `--effort` for overrides. The default uses
+  `CLAUDE_CODE_EFFORT_LEVEL=auto`.
+
+For the [authenticated Muse check](#authenticated-muse-check), ask Muse
+to put the option after any `--model` value and before the file task.
+Check both the new session and a follow-up. Use a model that supports
+all three overrides. Check the recorded effort in the harness turn or
+the provider request when available. A correct reply alone does not
+show which effort the harness used.

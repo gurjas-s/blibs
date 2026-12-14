@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { isUuidSessionId, parseModel } from '../relay-state.js';
 import { failedRun, killTree, normalizeStartOptions, splitCommand } from './process.js';
-import type { Harness, HarnessResult, HarnessRun, HarnessStartOptions } from './types.js';
+import type { EffortLookup, Harness, HarnessResult, HarnessRun, HarnessStartOptions } from './types.js';
 
 export const CODEX_COMMAND = 'codex exec';
 export const CODEX_MENTION = '@codex';
@@ -20,7 +20,7 @@ export class CodexHarness implements Harness {
     this.options = options;
   }
 
-  listModels(cwd: string, signal: AbortSignal): Promise<string[] | undefined> {
+  listModels(cwd: string, signal: AbortSignal, lookup?: EffortLookup): Promise<string[] | undefined> {
     const [file, ...args] = splitCommand(this.options.command);
     const exec = args.indexOf('exec');
     if (!file || exec === -1 || signal.aborted) return Promise.resolve(undefined);
@@ -32,6 +32,8 @@ export class CodexHarness implements Harness {
     const lines = createInterface({ input: child.stdout });
     return new Promise((resolve) => {
       const models = new Set<string>();
+      let selected = lookup?.model;
+      let configuredEffort: unknown;
       let settled = false;
       const finish = (result?: string[]): void => {
         if (settled) return;
@@ -58,17 +60,37 @@ export class CodexHarness implements Harness {
       child.once('close', cancel);
       child.stdin.on('error', cancel);
       lines.on('line', (line) => {
-        let response: { id?: unknown; result?: { data?: unknown; nextCursor?: unknown } } | null;
+        let response: {
+          id?: unknown;
+          result?: {
+            data?: unknown;
+            nextCursor?: unknown;
+            config?: { model?: unknown; model_reasoning_effort?: unknown };
+          };
+        } | null;
         try { response = JSON.parse(line); } catch { return; }
         if (response?.id === 1 && response.result) {
           send({ method: 'initialized' });
+          if (lookup) send({ id: 3, method: 'config/read', params: { cwd } });
+          else list();
+        } else if (response?.id === 3) {
+          selected ??= parseModel(response.result?.config?.model);
+          configuredEffort = response.result?.config?.model_reasoning_effort;
           list();
         } else if (response?.id === 2) {
           const { data, nextCursor } = response.result ?? {};
           if (!Array.isArray(data)) return finish();
           for (const entry of data) {
             const id = parseModel(entry?.model);
-            if (id) models.add(id);
+            if (!id) continue;
+            models.add(id);
+            // A local Codex preference can mask the model default even on a new turn.
+            if (lookup && configuredEffort && (selected ? id === selected : entry.isDefault)) {
+              const level = entry.defaultReasoningEffort;
+              if (level !== configuredEffort && (level === 'low' || level === 'medium' || level === 'high')) {
+                lookup.onDefault(level);
+              }
+            }
           }
           if (typeof nextCursor === 'string' && nextCursor.length && !cursors.has(nextCursor)) {
             cursors.add(nextCursor);
@@ -95,6 +117,7 @@ export class CodexHarness implements Harness {
     args.push('--skip-git-repo-check');
     if (run.permissions === 'restricted') args.push('--sandbox', 'workspace-write', '-c', 'approval_policy=never');
     else args.push('--dangerously-bypass-approvals-and-sandbox');
+    if (run.effort) args.push('-c', `model_reasoning_effort="${run.effort}"`);
     if (run.sessionId) args.push('resume');
     args.push('--json', '--output-last-message', output);
     if (run.model) args.push('--model', run.model);

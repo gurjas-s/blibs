@@ -119,7 +119,7 @@ interface RelayWork {
   task: string;
   projectPath: string;
   session: SessionRequest;
-  effort?: 'low' | 'medium' | 'high';
+  effort?: HarnessStartOptions['effort'];
   model?: string;
 }
 
@@ -200,7 +200,12 @@ export function isTimeLabel(text: string): boolean {
 }
 
 export function buildPrompt(task: string): string {
-  return task.trim();
+  return [
+    'Muse relayed this request. Follow the user’s explicit requirements and the project instructions.',
+    'Inspect the project and use your own technical judgment. Treat suggestions from Muse as optional.',
+    '',
+    task.trim(),
+  ].join('\n');
 }
 
 // A signed-out vendor page scrapes marketing text, so its root is not a chat.
@@ -796,13 +801,18 @@ export class RelayService {
   private async startWork(queued: RelayWork, work: ActiveWork): Promise<void> {
     const { item, task, projectPath, model } = queued;
     if (!this.canDispatch(item) || !this.projectAvailable(work, projectPath)) return;
-    if (model && item.harness.listModels) {
+    let effort = queued.effort;
+    const lookup = item.harness.id === 'codex' && !effort ? {
+      model: model ?? this.state.modelDefaults.codex,
+      onDefault: (level: NonNullable<RelayWork['effort']>) => { effort = level; },
+    } : undefined;
+    if ((model || lookup) && item.harness.listModels) {
       const catalog = new AbortController();
       work.catalog = catalog;
-      const models = await item.harness.listModels(projectPath, catalog.signal);
+      const models = await item.harness.listModels(projectPath, catalog.signal, lookup);
       work.catalog = undefined;
       if (this.closed || !this.canDispatch(item) || !this.projectAvailable(work, projectPath)) return;
-      if (models && !models.includes(item.harness.id === 'opencode' ? model.split('#', 1)[0] : model)) {
+      if (model && models && !models.includes(item.harness.id === 'opencode' ? model.split('#', 1)[0] : model)) {
         return this.finishChoices(item, formatModelChoices(model, models), work.startedAt);
       }
     }
@@ -821,7 +831,7 @@ export class RelayService {
     if (session) {
       await this.runWork(work, task, {
         ...session, cwd: projectPath, permissions: this.permissions[item.harness.id],
-        model: runModel,
+        model: runModel, effort,
       });
     }
   }
@@ -882,7 +892,7 @@ export class RelayService {
           task = override[2];
         }
         let effort: RelayWork['effort'];
-        if (item.harness.id === 'opencode' && /^--effort(?:\s|=|$)/i.test(task)) {
+        if (/^--effort(?:\s|=|$)/i.test(task)) {
           const match = /^--effort(?:\s+|=)(\S+)\s+([\s\S]+)$/i.exec(task);
           const level = match?.[1].toLowerCase();
           if (!match || (level !== 'default' && level !== 'low' && level !== 'medium' && level !== 'high')

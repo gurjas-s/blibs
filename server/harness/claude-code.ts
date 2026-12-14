@@ -59,11 +59,14 @@ export class ClaudeCodeHarness implements Harness {
       args.push('--dangerously-skip-permissions');
     }
     if (run.model) args.push('--model', run.model);
+    if (run.effort) args.push('--effort', run.effort);
     if (run.sessionId) args.push('--resume', run.sessionId);
 
     const child = spawn(file, args, {
       cwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
-      detached: process.platform !== 'win32', env: { ...process.env, PWD: cwd },
+      detached: process.platform !== 'win32',
+      // The environment takes precedence over --effort. Auto lets the provider choose.
+      env: { ...process.env, PWD: cwd, CLAUDE_CODE_EFFORT_LEVEL: run.effort ?? 'auto' },
     });
     const lines = createInterface({ input: child.stdout });
     const stop = (): void => {

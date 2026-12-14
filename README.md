@@ -92,11 +92,13 @@ blibs sets a baseline on first sync before it accepts new commands.
   the session, it sends `@codex /resume $alpha first <task>`.
 - Muse can add `--model MODEL_ID` before the task for a single run. Use
   `@opencode` or `@claude-code` to use another enabled harness.
-- For OpenCode, use `--effort low`, `--effort medium`, or `--effort high`
-  before the task on `/new` or `/resume`. Set an OpenCode model in blibs or
-  specify it first, as in `@opencode /new $alpha first --model provider/model --effort high review the changes`.
-  Omit effort or use `--effort default` to use the model default. Both
-  remove any saved `#variant` for this run. The saved model stays the same.
+- On OpenCode, Codex, and Claude Code, put `--effort low`, `--effort medium`,
+  or `--effort high` after the session name and any `--model` option.
+  For example, send `@codex /new $alpha first --effort high review the changes`.
+  Omit effort or use `--effort default` on `/new` or `/resume` to use the
+  model default for that run. The saved model stays the same.
+  OpenCode needs a model ID for overrides. Set it in blibs or include
+  `--model provider/model`. Default effort removes any `#variant`.
 - Muse can send `@codex /new-project <name>` to create an empty project in
   the configured directory. If a project name is unclear, blibs returns a
   request ID. Muse can select it with `@codex /select <request-id> $alpha`.

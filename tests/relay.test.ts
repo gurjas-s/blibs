@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, test } from 'node:test';
+import { buildPrompt } from '../server/relay.ts';
 import { createProxyServer } from '../server/proxy.ts';
 import { HistoryStore } from '../server/history.ts';
 import { buildProjectChoices, formatModelChoices, formatProjectList } from '../server/harness/project-reply.ts';
@@ -27,6 +28,20 @@ interface RelayServer {
   restart: () => Promise<void>;
 }
 
+test('the harness can choose an approach and receives the complete request', () => {
+  const task = 'Use SQLite.\nKeep the existing schema.';
+  const prompt = buildPrompt(task);
+  assert.match(prompt, /Follow the user’s explicit requirements and the project instructions/);
+  assert.match(prompt, /Treat suggestions from Muse as optional/);
+  assert.ok(prompt.endsWith('\n\n' + task));
+});
+
+const readTask = `function readTask(input) {
+  const guidance = ${JSON.stringify(buildPrompt(''))};
+  if (!input.startsWith(guidance)) throw new Error('Missing harness guidance');
+  return input.slice(guidance.length);
+}`;
+
 const FAKE_HARNESS = `import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -37,7 +52,8 @@ if (args.at(-1) === 'models') {
   process.stdout.write(fs.readFileSync(catalog, 'utf8'));
   process.exit(0);
 }
-const prompt = args.at(-1) || '';
+${readTask}
+const prompt = readTask(args.at(-1) || '');
 const json = args.includes('--format') && args[args.indexOf('--format') + 1] === 'json';
 const session = args.includes('--session') ? args[args.indexOf('--session') + 1] : 'ses_' + randomBytes(12).toString('hex');
 if (prompt.includes('FAIL_BEFORE_SESSION')) process.exit(3);
@@ -75,19 +91,24 @@ if (args[0] === 'app-server') {
   for await (const line of createInterface({ input: process.stdin })) {
     const request = JSON.parse(line);
     if (request.method === 'initialize') send({ id: request.id, result: {} });
+    if (request.method === 'config/read') {
+      send({ id: request.id, result: { config: { model: 'test-default', model_reasoning_effort: 'high' } } });
+    }
     if (request.method === 'model/list') {
       send({ id: request.id, result: request.params.cursor
         ? { data: [
           'test-override', 'gpt-6-sol', 'gpt-6-astra', 'gpt-6.3-sol', 'gpt-6.2-astra', 'gpt-6.3-astra',
         ].map(model => ({ model })), nextCursor: null }
-        : { data: [{ model: 'test-default' }], nextCursor: 'next' } });
+        : { data: [{ model: 'test-default', defaultReasoningEffort: 'medium' }], nextCursor: 'next' } });
     }
   }
 } else {
-  const prompt = fs.readFileSync(0, 'utf8');
+  ${readTask}
+const prompt = readTask(fs.readFileSync(0, 'utf8'));
   const output = args[args.indexOf('--output-last-message') + 1];
   const resumed = args.includes('resume');
   const thread = resumed ? args.at(-3) : randomUUID();
+  fs.appendFileSync('effort.jsonl', JSON.stringify({ args, prompt, session: thread }) + '\\n');
   if (prompt === 'fail before session') process.exit(1);
   send({ type: 'thread.started', thread_id: thread });
   if (prompt === 'fail turn') {
@@ -109,10 +130,12 @@ if (args[0] === 'app-server') {
 const FAKE_CLAUDE_CODE = `import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 const args = process.argv.slice(2);
-const prompt = fs.readFileSync(0, 'utf8');
+${readTask}
+const prompt = readTask(fs.readFileSync(0, 'utf8'));
 const option = (flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
 const resumed = option('--resume');
 const session_id = resumed ?? randomUUID();
+fs.appendFileSync('effort.jsonl', JSON.stringify({ args, prompt, session: session_id, effort: process.env.CLAUDE_CODE_EFFORT_LEVEL }) + '\\n');
 const send = (event) => console.log(JSON.stringify({ session_id, ...event }));
 if (prompt === 'fail before session') process.exit(1);
 send({ type: 'system', subtype: 'init' });
@@ -633,9 +656,68 @@ test('project replies and the introduction use the same task format', () => {
   assert.ok(projectList.includes('@opencode /select abc123 $<project>'));
   const intro = introMessage([{ id: 'opencode', name: 'OpenCode', enabled: true }]);
   assert.match(intro, /blibs is a desktop control panel/);
+  assert.match(intro, /preserve all explicit requirements/);
+  assert.match(intro, /Do not invent requirements or implementation steps/);
+  assert.match(intro, /On \/resume, send only the new request or feedback/);
   assert.match(intro, /sends that task to OpenCode/);
   assert.ok(intro.includes('@opencode /new $<project> <name> <task>'));
   assert.ok(intro.includes('@opencode /select <request-id> $<project>'));
+});
+
+async function effortRun(server: RelayServer, prompt: string): Promise<{
+  args: string[]; prompt: string; session: string; effort?: string;
+}> {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    if ((await outbox(server)).some(({ text }) => text.endsWith('|' + prompt))) {
+      const log = readFileSync(path.join(server.alpha, 'effort.jsonl'), 'utf8');
+      return JSON.parse(log.trim().split('\n').at(-1)!);
+    }
+    await sleep(25);
+  }
+  assert.fail(`Missing harness reply for ${prompt}`);
+}
+
+for (const id of ['codex', 'claude-code'] as const) {
+  test(`${id} applies effort to one task on new and resumed sessions`, async () => {
+    const server = await startRelay([], id);
+    const sessions: string[] = [];
+    const levels = ['high', 'medium', 'low', '', 'default'];
+    await importMuse(server, `@${id} /new $alpha app --effort invalid review`, 'bad-effort');
+    assert.match((await outbox(server)).at(-1)?.text ?? '', /Use --effort/);
+    for (const command of ['/new', '/resume']) {
+      const choices = command === '/new' ? levels : ['', 'default', 'high', 'low', 'medium'];
+      for (const [index, level] of choices.entries()) {
+        const option = level ? `--effort ${level} ` : '';
+        const expected = level && level !== 'default' ? level : undefined;
+        const model = id === 'codex' ? 'test-override' : 'local-override';
+        const key = `${command}-${index}`;
+        const task = `--model ${model} ${option}review ${key}`;
+        await importMuse(server, `@${id} ${command} $alpha app${index} ${task}`, key);
+        const record = await effortRun(server, 'review ' + key);
+        const { args } = record;
+        assert.equal(record.prompt, 'review ' + key);
+        assert.equal(args[args.indexOf('--model') + 1], model);
+        if (command === '/new') sessions.push(record.session);
+        else assert.equal(record.session, sessions[index]);
+        if (id === 'codex') {
+          const flags = args.filter(arg => arg.startsWith('model_reasoning_effort='));
+          assert.deepEqual(flags, expected ? [`model_reasoning_effort="${expected}"`] : []);
+          if (expected) assert.equal(args[args.indexOf(flags[0]) - 1], '-c');
+        } else {
+          assert.equal(record.effort, expected ?? 'auto');
+          assert.equal(args.includes('--effort') ? args[args.indexOf('--effort') + 1] : undefined, expected);
+        }
+      }
+    }
+  });
+}
+
+test('Codex uses the model default when a local preference sets a different effort', async () => {
+  const server = await startRelay([], 'codex');
+  await importMuse(server, '@codex /new $alpha app review', 'codex-default');
+  const { args } = await effortRun(server, 'review');
+  assert.ok(args.includes('model_reasoning_effort="medium"'));
 });
 
 test('OpenCode effort applies to one task on new and resumed sessions', async () => {
@@ -958,8 +1040,10 @@ test('device discovery advertises only enabled harnesses and local command examp
     { id: 'opencode', name: 'OpenCode', enabled: false },
   ];
   const desk = introMessage(choices, 'desk');
+  assert.ok(desk.includes('--effort default'));
   assert.match(desk, /Device: desk\. Enabled harnesses: @codex\./);
   assert.match(desk, /\/device desk @codex \/sessions/);
+  assert.match(desk, /Trust the harness to investigate/);
   assert.doesNotMatch(desk, /@opencode/);
   const laptop = introMessage([], 'laptop');
   assert.match(laptop, /Device: laptop\. Enabled harnesses: none\./);

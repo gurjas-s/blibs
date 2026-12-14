@@ -9,8 +9,9 @@ description: Verify user-facing behavior in the signed-in app and check changes 
 
 For every user-facing change, including UI-only changes, exercise the
 affected flow in the built service with the existing signed-in Muse profile. Select
-the [E2E guide](e2e-testing/README.md). Use passing automated checks for
-the steps they cover. Use mock or temporary profiles for controlled states
+the [E2E guide](e2e-testing/README.md). Run the [authenticated Muse check](e2e-testing/README.md#authenticated-muse-check).
+For harness changes, use the real affected CLI through Muse. Verify the
+result in the project and in the chat. A fake CLI only tests the relay. Use mock or temporary profiles for controlled states
 such as first run, signed-out screens, and simulated failures. For those
 states, also verify the relevant transition into or out of the signed-in
 experience when possible. Record the blocker if a live check cannot run.

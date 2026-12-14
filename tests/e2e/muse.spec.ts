@@ -84,11 +84,12 @@ test('headless service syncs a side chat, posts one reply, and checks a saved se
   fs.writeFileSync(fakeCodex, `
 import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
+if (process.argv.includes('app-server')) process.exit(1);
 const file = process.argv[process.argv.indexOf('--output-last-message') + 1];
 let task = '';
 for await (const data of process.stdin) task += data;
 if (!process.argv.includes('workspace-write') || process.argv.includes('--dangerously-bypass-approvals-and-sandbox')) process.exit(1);
-if (task !== 'Verify dispatch') process.exit(1);
+if (!task.includes('use your own technical judgment') || !task.endsWith('\\n\\nVerify dispatch')) process.exit(1);
 console.log(JSON.stringify({ type: 'thread.started', thread_id: '7aa19336-c84f-4318-a991-bf4cf7b3ab3a' }));
 for (let attempt = 0; !fs.existsSync(${JSON.stringify(path.join(home, 'finish-task'))}); attempt++) {
   if (attempt === 200) process.exit(1);

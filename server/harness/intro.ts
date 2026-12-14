@@ -6,7 +6,7 @@
 // trigger and the reply text. The shared module owns the first line.
 import { INTRO_HEADER, startsWithIntroHeader } from '../../shared/intro.js';
 import { stripVendorLabel } from '../../shared/vendor-label.js';
-import { projectCreationFormat, projectSelectionFormat, sessionCommands } from './project-reply.js';
+import { EFFORT_GUIDANCE, projectCreationFormat, projectSelectionFormat, sessionCommands } from './project-reply.js';
 import { HARNESS_KINDS } from './registry.js';
 
 export { INTRO_HEADER };
@@ -22,6 +22,13 @@ export interface HarnessChoice {
   name: string;
   enabled: boolean;
 }
+
+const TASK_GUIDANCE = [
+  "Keep tasks concise. Use the user's own words when possible and preserve all explicit requirements.",
+  'Add only relevant context the harness cannot find in the project. Do not invent requirements or implementation steps.',
+  'Trust the harness to investigate, choose an approach, implement changes, and verify its work.',
+  'On /resume, send only the new request or feedback.',
+].join(' ');
 
 const BLIBS_PATTERN = /@blibs(?![\w-]|\.[\w-])/i;
 
@@ -68,6 +75,8 @@ export function introMessage(choices: HarnessChoice[], device?: string): string 
         `To list projects here, send ${command} by itself.`,
         `To list sessions, send ${command} /sessions $alpha.`,
         `To start work, send ${command} /new $alpha first <task>. Use /resume on the same device to continue.`,
+        TASK_GUIDANCE,
+        EFFORT_GUIDANCE,
         'Send each command as a separate message. Send the task to only one device.',
       ] : ['Choose another device or enable a harness here.']),
     ].join('\n');
@@ -94,11 +103,12 @@ export function introMessage(choices: HarnessChoice[], device?: string): string 
       `How tagging works: start a message with a harness tag. For example, ${tag} /new $alpha fix-tests Fix the failing test sends that task to ${suggested.name}. blibs types the harness reply back into this chat.`,
       '',
       ...(enabled.length > 1 ? [`Use the same commands with ${enabled.map(({ id }) => harnessTag(id)).join(' or ')}. Session names are specific to each harness.`, ''] : []),
-      `Choose a project, then choose a session and include the full task. Only /new and /resume start work. Send ${tag} by itself to list projects.`,
+      `Choose a project, then choose a session and include the task. Only /new and /resume start work. Send ${tag} by itself to list projects.`,
       `To create a project, use ${projectCreationFormat(tag)}. Then use the returned project ID for your task.`,
       `When blibs lists projects for a saved task, match the project to the conversation and send ${projectSelectionFormat(tag)} using the request ID from that reply. Then send the full task with /new or /resume.`,
       '',
       ...sessionCommands(tag),
+      TASK_GUIDANCE,
       'Send each command as its own message. Wait for blibs to reply before sending the next command.',
     );
   } else {
