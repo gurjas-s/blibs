@@ -119,6 +119,7 @@ interface RelayWork {
   task: string;
   projectPath: string;
   session: SessionRequest;
+  effort?: HarnessStartOptions['effort'];
   model?: string;
 }
 
@@ -800,24 +801,37 @@ export class RelayService {
   private async startWork(queued: RelayWork, work: ActiveWork): Promise<void> {
     const { item, task, projectPath, model } = queued;
     if (!this.canDispatch(item) || !this.projectAvailable(work, projectPath)) return;
-    if (model && item.harness.listModels) {
+    let effort = queued.effort;
+    const lookup = item.harness.id === 'codex' && !effort ? {
+      model: model ?? this.state.modelDefaults.codex,
+      onDefault: (level: NonNullable<RelayWork['effort']>) => { effort = level; },
+    } : undefined;
+    if ((model || lookup) && item.harness.listModels) {
       const catalog = new AbortController();
       work.catalog = catalog;
-      const models = await item.harness.listModels(projectPath, catalog.signal);
+      const models = await item.harness.listModels(projectPath, catalog.signal, lookup);
       work.catalog = undefined;
       if (this.closed || !this.canDispatch(item) || !this.projectAvailable(work, projectPath)) return;
-      if (models && !models.includes(item.harness.id === 'opencode' ? model.split('#', 1)[0] : model)) {
+      if (model && models && !models.includes(item.harness.id === 'opencode' ? model.split('#', 1)[0] : model)) {
         return this.finishChoices(item, formatModelChoices(model, models), work.startedAt);
       }
     }
     const token = buildProjectChoices(listProjects(this.config.discoveryRoot))
       .find((choice) => choice.path === projectPath)?.token;
     if (!token) throw new Error('Could not find project ID.');
+    let runModel = model ?? this.state.modelDefaults[item.harness.id];
+    if (item.harness.id === 'opencode') {
+      const base = (runModel ?? item.harness.commandModel)?.split('#', 1)[0];
+      if (queued.effort && !base) {
+        return this.finishChoices(item, `${CHOICES_HEADER}\n\nUse --model provider/model before --effort or set an OpenCode model in blibs.`, work.startedAt);
+      }
+      runModel = queued.effort ? `${base}#${queued.effort}` : base;
+    }
     const session = this.resolveSession(queued, token);
     if (session) {
       await this.runWork(work, task, {
         ...session, cwd: projectPath, permissions: this.permissions[item.harness.id],
-        model: model ?? this.state.modelDefaults[item.harness.id],
+        model: runModel, effort,
       });
     }
   }
@@ -877,9 +891,20 @@ export class RelayService {
           }
           task = override[2];
         }
+        let effort: RelayWork['effort'];
+        if (/^--effort(?:\s|=|$)/i.test(task)) {
+          const match = /^--effort(?:\s+|=)(\S+)\s+([\s\S]+)$/i.exec(task);
+          const level = match?.[1].toLowerCase();
+          if (!match || (level !== 'default' && level !== 'low' && level !== 'medium' && level !== 'high')
+            || /^--(?:effort|model)(?:\s|=|$)/i.test(match[2])) {
+            return this.finishChoices(item, `${CHOICES_HEADER}\n\nUse --effort default, low, medium, or high once after any --model option. Include the full task.`, startedAt);
+          }
+          if (level !== 'default') effort = level;
+          task = match[2];
+        }
         const session: SessionRequest = action === '/resume' ? { kind: 'resume', selector: value } : { kind: 'new', name: value };
         this.pendingProjectTasks.delete(pendingKey);
-        this.workQueue.push({ item, task, projectPath: choice.path, session, model });
+        this.workQueue.push({ item, task, projectPath: choice.path, session, model, effort });
         return;
       }
       return this.finishChoices(item, [CHOICES_HEADER, '', ...sessionCommands(item.harness.mention)].join('\n'), startedAt);

@@ -50,6 +50,13 @@ export class OpenCodeHarness implements Harness {
     this.cwd = options.cwd;
   }
 
+  get commandModel(): string | undefined {
+    const args = splitCommand(this.command);
+    const index = args.findIndex((arg) => /^(?:--model|-m)(?:=|$)/.test(arg));
+    if (index < 0) return undefined;
+    return args[index].includes('=') ? args[index].slice(args[index].indexOf('=') + 1) : args[index + 1];
+  }
+
   listModels(cwd: string, signal: AbortSignal): Promise<string[] | undefined> {
     const [file, ...args] = splitCommand(this.command);
     const run = args.indexOf('run');

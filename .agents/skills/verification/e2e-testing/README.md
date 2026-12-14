@@ -162,3 +162,25 @@ the peak of each run.
 ```sh
 npm run perf:muse -- --sync --stress 8
 ```
+
+## Check effort on each harness
+
+Run `npm run check`. The [relay tests](../../../../tests/relay.test.ts) use
+fake commands. Check omitted effort, `--effort default`, low, medium, and
+high on both `/new` and `/resume`. Resume each session with a different
+level. Check that the session ID stays the same and the prompt excludes
+the option. Invalid and repeated levels must start no task.
+
+- OpenCode removes the saved `#medium` suffix for default effort and
+  replaces it for an override.
+- Codex uses `model_reasoning_effort` for overrides. Check that a local
+  preference does not replace the default from the model catalog.
+- Claude Code uses `--effort` for overrides. The default uses
+  `CLAUDE_CODE_EFFORT_LEVEL=auto`.
+
+For the [authenticated Muse check](#authenticated-muse-check), ask Muse
+to put the option after any `--model` value and before the file task.
+Check both the new session and a follow-up. Use a model that supports
+all three overrides. Check the recorded effort in the harness turn or
+the provider request when available. A correct reply alone does not
+show which effort the harness used.

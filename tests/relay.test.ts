@@ -91,12 +91,15 @@ if (args[0] === 'app-server') {
   for await (const line of createInterface({ input: process.stdin })) {
     const request = JSON.parse(line);
     if (request.method === 'initialize') send({ id: request.id, result: {} });
+    if (request.method === 'config/read') {
+      send({ id: request.id, result: { config: { model: 'test-default', model_reasoning_effort: 'high' } } });
+    }
     if (request.method === 'model/list') {
       send({ id: request.id, result: request.params.cursor
         ? { data: [
           'test-override', 'gpt-6-sol', 'gpt-6-astra', 'gpt-6.3-sol', 'gpt-6.2-astra', 'gpt-6.3-astra',
         ].map(model => ({ model })), nextCursor: null }
-        : { data: [{ model: 'test-default' }], nextCursor: 'next' } });
+        : { data: [{ model: 'test-default', defaultReasoningEffort: 'medium' }], nextCursor: 'next' } });
     }
   }
 } else {
@@ -105,6 +108,7 @@ const prompt = readTask(fs.readFileSync(0, 'utf8'));
   const output = args[args.indexOf('--output-last-message') + 1];
   const resumed = args.includes('resume');
   const thread = resumed ? args.at(-3) : randomUUID();
+  fs.appendFileSync('effort.jsonl', JSON.stringify({ args, prompt, session: thread }) + '\\n');
   if (prompt === 'fail before session') process.exit(1);
   send({ type: 'thread.started', thread_id: thread });
   if (prompt === 'fail turn') {
@@ -131,6 +135,7 @@ const prompt = readTask(fs.readFileSync(0, 'utf8'));
 const option = (flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
 const resumed = option('--resume');
 const session_id = resumed ?? randomUUID();
+fs.appendFileSync('effort.jsonl', JSON.stringify({ args, prompt, session: session_id, effort: process.env.CLAUDE_CODE_EFFORT_LEVEL }) + '\\n');
 const send = (event) => console.log(JSON.stringify({ session_id, ...event }));
 if (prompt === 'fail before session') process.exit(1);
 send({ type: 'system', subtype: 'init' });
@@ -340,6 +345,8 @@ test('named sessions keep separate histories and resume by name after restart', 
   await importMuse(server, '@blibs', 'session-intro', 'user');
   const intro = (await outbox(server)).at(-1)?.text ?? '';
   assert.ok(intro.includes('@opencode /new $<project> <name> <task>'));
+  assert.ok(intro.includes('--effort high'));
+  assert.ok(intro.includes('--effort default'));
   assert.ok(intro.includes('@opencode /sessions $<project>'));
   assert.ok(intro.includes('@opencode /resume $<project> <name> <task>'));
   assert.doesNotMatch(intro, /ask the user/i);
@@ -657,6 +664,117 @@ test('project replies and the introduction use the same task format', () => {
   assert.ok(intro.includes('@opencode /select <request-id> $<project>'));
 });
 
+async function effortRun(server: RelayServer, prompt: string): Promise<{
+  args: string[]; prompt: string; session: string; effort?: string;
+}> {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    if ((await outbox(server)).some(({ text }) => text.endsWith('|' + prompt))) {
+      const log = readFileSync(path.join(server.alpha, 'effort.jsonl'), 'utf8');
+      return JSON.parse(log.trim().split('\n').at(-1)!);
+    }
+    await sleep(25);
+  }
+  assert.fail(`Missing harness reply for ${prompt}`);
+}
+
+for (const id of ['codex', 'claude-code'] as const) {
+  test(`${id} applies effort to one task on new and resumed sessions`, async () => {
+    const server = await startRelay([], id);
+    const sessions: string[] = [];
+    const levels = ['high', 'medium', 'low', '', 'default'];
+    await importMuse(server, `@${id} /new $alpha app --effort invalid review`, 'bad-effort');
+    assert.match((await outbox(server)).at(-1)?.text ?? '', /Use --effort/);
+    for (const command of ['/new', '/resume']) {
+      const choices = command === '/new' ? levels : ['', 'default', 'high', 'low', 'medium'];
+      for (const [index, level] of choices.entries()) {
+        const option = level ? `--effort ${level} ` : '';
+        const expected = level && level !== 'default' ? level : undefined;
+        const model = id === 'codex' ? 'test-override' : 'local-override';
+        const key = `${command}-${index}`;
+        const task = `--model ${model} ${option}review ${key}`;
+        await importMuse(server, `@${id} ${command} $alpha app${index} ${task}`, key);
+        const record = await effortRun(server, 'review ' + key);
+        const { args } = record;
+        assert.equal(record.prompt, 'review ' + key);
+        assert.equal(args[args.indexOf('--model') + 1], model);
+        if (command === '/new') sessions.push(record.session);
+        else assert.equal(record.session, sessions[index]);
+        if (id === 'codex') {
+          const flags = args.filter(arg => arg.startsWith('model_reasoning_effort='));
+          assert.deepEqual(flags, expected ? [`model_reasoning_effort="${expected}"`] : []);
+          if (expected) assert.equal(args[args.indexOf(flags[0]) - 1], '-c');
+        } else {
+          assert.equal(record.effort, expected ?? 'auto');
+          assert.equal(args.includes('--effort') ? args[args.indexOf('--effort') + 1] : undefined, expected);
+        }
+      }
+    }
+  });
+}
+
+test('Codex uses the model default when a local preference sets a different effort', async () => {
+  const server = await startRelay([], 'codex');
+  await importMuse(server, '@codex /new $alpha app review', 'codex-default');
+  const { args } = await effortRun(server, 'review');
+  assert.ok(args.includes('model_reasoning_effort="medium"'));
+});
+
+test('OpenCode effort applies to one task on new and resumed sessions', async () => {
+  const server = await startRelay();
+  const saved = 'provider/model#medium';
+  const response = await fetch(server.base + '/api/relay/projects', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ harnessId: 'opencode', model: saved }),
+  });
+  assert.equal(response.status, 200);
+  const levels = ['high', 'low', 'medium', '', 'default'];
+  for (let i = 0; i < 10; i++) {
+    const command = i < 5 ? '/new' : '/resume';
+    const level = levels[i < 5 ? i : (i + 3) % 5];
+    const option = level ? `--effort ${level} ` : '';
+    const variant = level && level !== 'default' ? '#' + level : '';
+    await importMuse(server, `@opencode ${command} $alpha app${i % 5} ${option}review`, `effort-${i}`);
+    await waitForRunCount(server, i + 1);
+    const records = runs(server);
+    const { args, prompt, session } = records[i];
+    assert.equal(args[args.indexOf('--model') + 1], 'provider/model' + variant);
+    assert.equal(prompt, 'review');
+    if (i >= 5) assert.equal(session, records[i - 5].session);
+  }
+  const status = await (await fetch(server.base + '/api/relay')).json();
+  assert.equal(status.harness.model, saved);
+});
+
+test('OpenCode validates effort before starting a session and accepts a per-task model', async () => {
+  const server = await startRelay();
+  for (const [i, task] of ['--effort extreme run', '--effort', '--effort high', '--effort low --effort high run'].entries()) {
+    await importMuse(server, `@opencode /new $alpha app ${task}`, `invalid-${i}`);
+    assert.match((await outbox(server)).at(-1)?.text ?? '', /Use --effort/);
+  }
+  await importMuse(server, '@opencode /new $alpha app --effort high run', 'no-model');
+  assert.match((await outbox(server)).at(-1)?.text ?? '', /Use --model/);
+  assert.equal(runs(server).length, 0);
+  await importMuse(server, '@opencode /new $alpha app --model provider/other --effort=low explain --effort high', 'combined');
+  await waitForRunCount(server, 1);
+  const { args, prompt } = runs(server)[0];
+  assert.equal(args[args.indexOf('--model') + 1], 'provider/other#low');
+  assert.equal(prompt, 'explain --effort high');
+});
+
+test('OpenCode effort replaces a variant in the launch command', async () => {
+  const server = await startRelay(['-m=provider/command#medium']);
+  await importMuse(server, '@opencode /new $alpha app --effort high review', 'command-high');
+  await waitForRunCount(server, 1);
+  await importMuse(server, '@opencode /resume $alpha app explain', 'command-default');
+  await waitForRunCount(server, 2);
+  const models = runs(server).map(({ args }) => {
+    assert.ok(!args.some((arg) => arg.startsWith('-m=')));
+    return args[args.indexOf('--model') + 1];
+  });
+  assert.deepEqual(models, ['provider/command#high', 'provider/command']);
+});
+
 test('model defaults persist by harness and an explicit model applies to one run', async () => {
   const server = await startRelay();
   const configure = (model: unknown, harnessId = 'opencode') => fetch(server.base + '/api/relay/projects', {
@@ -922,6 +1040,7 @@ test('device discovery advertises only enabled harnesses and local command examp
     { id: 'opencode', name: 'OpenCode', enabled: false },
   ];
   const desk = introMessage(choices, 'desk');
+  assert.ok(desk.includes('--effort default'));
   assert.match(desk, /Device: desk\. Enabled harnesses: @codex\./);
   assert.match(desk, /\/device desk @codex \/sessions/);
   assert.match(desk, /Trust the harness to investigate/);

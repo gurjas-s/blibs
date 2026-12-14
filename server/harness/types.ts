@@ -26,6 +26,7 @@ export type PermissionMode = 'full' | 'restricted';
 
 /** Per-run overrides. The harness falls back to its configured values. */
 export interface HarnessStartOptions {
+  effort?: 'low' | 'medium' | 'high';
   permissions?: PermissionMode;
   sessionId?: string;
   onSessionCreated?: (sessionId: string) => void;
@@ -33,10 +34,16 @@ export interface HarnessStartOptions {
   model?: string;
 }
 
+export interface EffortLookup {
+  model?: string;
+  onDefault: (effort: NonNullable<HarnessStartOptions['effort']>) => void;
+}
+
 export interface Harness {
   readonly id: string;
+  readonly commandModel?: string;
   /** Chat trigger that routes one task to this harness, for example `@opencode`. */
   readonly mention: string;
-  listModels?(cwd: string, signal: AbortSignal): Promise<readonly string[] | undefined>;
+  listModels?(cwd: string, signal: AbortSignal, lookup?: EffortLookup): Promise<readonly string[] | undefined>;
   start(prompt: string, options?: HarnessStartOptions | string): HarnessRun;
 }

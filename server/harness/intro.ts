@@ -6,7 +6,7 @@
 // trigger and the reply text. The shared module owns the first line.
 import { INTRO_HEADER, startsWithIntroHeader } from '../../shared/intro.js';
 import { stripVendorLabel } from '../../shared/vendor-label.js';
-import { projectCreationFormat, projectSelectionFormat, sessionCommands } from './project-reply.js';
+import { EFFORT_GUIDANCE, projectCreationFormat, projectSelectionFormat, sessionCommands } from './project-reply.js';
 import { HARNESS_KINDS } from './registry.js';
 
 export { INTRO_HEADER };
@@ -76,6 +76,7 @@ export function introMessage(choices: HarnessChoice[], device?: string): string 
         `To list sessions, send ${command} /sessions $alpha.`,
         `To start work, send ${command} /new $alpha first <task>. Use /resume on the same device to continue.`,
         TASK_GUIDANCE,
+        EFFORT_GUIDANCE,
         'Send each command as a separate message. Send the task to only one device.',
       ] : ['Choose another device or enable a harness here.']),
     ].join('\n');
